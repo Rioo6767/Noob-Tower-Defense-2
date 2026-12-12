@@ -242,7 +242,7 @@ corner(console, 6)
 mk("UIListLayout", { SortOrder = Enum.SortOrder.LayoutOrder, Padding = UDim.new(0, 1) }, console)
 
 local lineOrder = 0
-local function addLine(text, color)
+local function renderLine(text, color)
     lineOrder = lineOrder + 1
     mk("TextLabel", {
         LayoutOrder = lineOrder, Size = UDim2.new(1, -6, 0, 0), AutomaticSize = Enum.AutomaticSize.Y,
@@ -257,6 +257,24 @@ local function addLine(text, color)
     if #labels > 100 then labels[1]:Destroy() end
     task.defer(function() pcall(function() console.CanvasPosition = Vector2.new(0, 1e6) end) end)
 end
+
+-- Callback hook berjalan di thread game yang tidak boleh membuat Instance (UI).
+-- Jadi log hanya masuk antrean; label UI dibuat oleh thread skrip sendiri.
+local lineQueue = {}
+local function addLine(text, color)
+    lineQueue[#lineQueue + 1] = { text, color }
+end
+task.spawn(function()
+    while alive do
+        local n = 0
+        while #lineQueue > 0 and n < 20 do
+            local item = table.remove(lineQueue, 1)
+            pcall(renderLine, item[1], item[2])
+            n = n + 1
+        end
+        task.wait(0.1)
+    end
+end)
 
 local function fmtCash(c) return c and tostring(math.floor(c)) or "?" end
 
