@@ -99,6 +99,7 @@ local state = { wave = 0, waveTime = 0, cash = nil, speed = 1, remoteSpeed = nil
 local speedMode = "auto"
 local recording, playing = false, false
 local matchOver, lastEnd = false, 0
+local sellRunning = false
 local runToken = 0
 local steps = {}
 local owned, placedCount = {}, 0   -- id logis tower yang sedang ada, dan jumlah place sejak awal match
@@ -844,10 +845,14 @@ end
 -- PlaceTower:InvokeServer(slot, Vector3). Panggilan dari skrip sendiri diabaikan
 -- (Play yang mengurus pelacakannya); panggilan pemain dilacak dan direkam.
 local function onPlace(args, res, wave, t, mine)
-    if mine then return end
+    -- checkcaller() di sebagian executor salah mengira panggilan game sebagai panggilan skrip,
+    -- jadi "mine" hanya dipercaya saat skrip sendiri sedang Play / Sell All.
     local slot, pos = args[1], args[2]
-    log("Terlihat place dari game: slot " .. tostring(slot) .. ", pos " .. typeof(pos)
-        .. " | hasil: " .. tostring(res and res[1]), COL.warn)
+    if not playing then
+        log("Terlihat place: slot " .. tostring(slot) .. ", pos " .. typeof(pos)
+            .. " | hasil: " .. tostring(res and res[1]) .. " | mine=" .. tostring(mine), COL.warn)
+    end
+    if mine and (playing or sellRunning) then return end
     if typeof(pos) ~= "Vector3" then return end
     dbg("place(pemain)", res and res[1])
     if not isSuccess(res and res[1]) then
@@ -871,11 +876,13 @@ end
 
 -- TowerAction:InvokeServer("Upgrade"|"Sell"|"Target", nomorTower)
 local function onAction(args, res, wave, t, mine)
-    if mine then return end
+    if mine and (playing or sellRunning) then return end
     local act, n = args[1], args[2]
     if type(act) ~= "string" then return end
     act = string.lower(act)
     if act ~= "upgrade" and act ~= "sell" and act ~= "target" then return end
+    log("Terlihat " .. act .. " #" .. tostring(n) .. " | hasil: " .. tostring(res and res[1])
+        .. " | mine=" .. tostring(mine), COL.warn)
     dbg(act .. "(pemain)", res and res[1])
     -- Target biasanya tidak mengembalikan status; anggap berhasil kecuali false eksplisit
     local okRes
@@ -1899,7 +1906,9 @@ task.spawn(function()
             sellArmed = false
             log("Wave " .. tostring(w) .. " tercapai (target " .. target .. "), sell all tower.", COL.warn)
             if playing then stopPlay(true) end
+            sellRunning = true
             pcall(sellAllTowers)
+            sellRunning = false
         end
     end
 end)
