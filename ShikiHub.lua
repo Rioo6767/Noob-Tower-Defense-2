@@ -44,6 +44,8 @@ local CONFIG = {
     TreatNilAsSuccess = false, -- true jika server tidak mengembalikan apa-apa saat sukses
     MaxTries     = 80,         -- batas percobaan upgrade/sell (place tanpa batas, menunggu cash)
     DebugResults = 6,          -- tampilkan hasil mentah N panggilan pertama per jenis
+    Diagnosis    = false,      -- true = pantau remote/event/AFK (berat, bikin lag di lobby)
+    LobbyDelay   = 45,         -- detik: layar akhir match tetap dipantau setelah remote PlaceTower hilang
 
     SummonAmount = 10,
     SummonDelay  = 1.5,
@@ -100,6 +102,7 @@ local speedMode = "auto"
 local recording, playing = false, false
 local matchOver, lastEnd = false, 0
 local sellRunning = false
+local inMatch, lastPresent = false, 0   -- false = lobby (pemindaian berat dijeda)
 local runToken = 0
 local steps = {}
 local owned, placedCount = {}, 0   -- id logis tower yang sedang ada, dan jumlah place sejak awal match
@@ -116,35 +119,95 @@ local DIFFS = {"Easy", "Medium", "Hard", "Insane", "Nightmare"}
 ----------------------------------------------------------------
 -- UI
 ----------------------------------------------------------------
+local TweenService = game:GetService("TweenService")
+
+local Theme = {
+    Accent      = Color3.fromRGB(209, 37, 109),
+    Background  = Color3.fromRGB(14, 13, 14),
+    Section     = Color3.fromRGB(22, 20, 24),
+    Other       = Color3.fromRGB(36, 32, 39),
+    Outline     = Color3.fromRGB(41, 37, 45),
+    Text        = Color3.fromRGB(255, 255, 255),
+    Muted       = Color3.fromRGB(165, 164, 165),
+    Placeholder = Color3.fromRGB(185, 185, 185),
+}
+local GRAD       = ColorSequence.new(Color3.new(1, 1, 1), Color3.fromRGB(227, 223, 229))
+local GRAD_PANEL = ColorSequence.new(Color3.new(1, 1, 1), Color3.fromRGB(215, 215, 215))
+
 local C = {
-    red   = Color3.fromRGB(200, 55, 55),
-    green = Color3.fromRGB(45, 160, 90),
-    gray  = Color3.fromRGB(70, 75, 92),
-    blue  = Color3.fromRGB(55, 105, 200),
-    dark  = Color3.fromRGB(24, 26, 33),
+    red   = Color3.fromRGB(176, 42, 62),
+    green = Theme.Accent,
+    gray  = Theme.Other,
+    blue  = Theme.Accent,
+    dark  = Theme.Background,
 }
 local COL = {
-    ok   = Color3.fromRGB(110, 230, 150),
-    bad  = Color3.fromRGB(255, 120, 120),
-    warn = Color3.fromRGB(255, 205, 100),
+    ok   = Color3.fromRGB(120, 230, 160),
+    bad  = Color3.fromRGB(255, 100, 110),
+    warn = Color3.fromRGB(255, 196, 64),
+    rec  = Color3.fromRGB(255, 140, 190),
+    play = Color3.fromRGB(235, 235, 240),
+    wave = Color3.fromRGB(165, 164, 165),
 }
+
+local FONT
+pcall(function()
+    FONT = Font.new("rbxassetid://12187365364", Enum.FontWeight.SemiBold, Enum.FontStyle.Normal)
+end)
 
 local function mk(class, props, parent)
     local o = Instance.new(class)
     for k, v in pairs(props) do o[k] = v end
+    if o:IsA("GuiObject") then o.BorderSizePixel = 0 end
+    if o:IsA("GuiButton") then o.AutoButtonColor = false end
+    if FONT and (o:IsA("TextLabel") or o:IsA("TextButton") or o:IsA("TextBox")) then
+        pcall(function() o.FontFace = FONT end)
+    end
     if parent then o.Parent = parent end
     return o
 end
-local function corner(o, r)
-    mk("UICorner", { CornerRadius = UDim.new(0, r or 6) }, o)
+
+local function shadow(o, blur, transparency)
+    pcall(function()
+        local sh = Instance.new("UIShadow")
+        sh.BlurRadius = UDim.new(0, blur)
+        sh.Transparency = transparency
+        sh.Parent = o
+    end)
 end
+
+-- Sudut membulat + gradient halus + outline (gaya Solix)
+local function corner(o, r, panel)
+    mk("UICorner", { CornerRadius = UDim.new(0, r or 4) }, o)
+    mk("UIGradient", { Rotation = 90, Color = panel and GRAD_PANEL or GRAD }, o)
+    mk("UIStroke", {
+        ApplyStrokeMode = Enum.ApplyStrokeMode.Border,
+        Color = Theme.Outline, Transparency = 0.5,
+    }, o)
+end
+
 local function btn(parent, text, x, y, w, h, color, size)
     local b = mk("TextButton", {
         Position = UDim2.new(0, x, 0, y), Size = UDim2.new(0, w, 0, h),
-        BackgroundColor3 = color, Text = text, TextColor3 = Color3.new(1, 1, 1),
-        Font = Enum.Font.GothamBold, TextSize = size or 13, BorderSizePixel = 0,
+        BackgroundColor3 = color, Text = text, TextColor3 = Theme.Text,
+        TextSize = size or 13,
     }, parent)
-    corner(b, 6)
+    corner(b, 4)
+    local st = b:FindFirstChildOfClass("UIStroke")
+    if st then
+        b.MouseEnter:Connect(function()
+            pcall(function()
+                TweenService:Create(st, TweenInfo.new(0.25, Enum.EasingStyle.Exponential),
+                    { Color = Theme.Accent, Transparency = 0.1 }):Play()
+            end)
+        end)
+        b.MouseLeave:Connect(function()
+            pcall(function()
+                TweenService:Create(st, TweenInfo.new(0.25, Enum.EasingStyle.Exponential),
+                    { Color = Theme.Outline, Transparency = 0.5 }):Play()
+            end)
+        end)
+    end
     return b
 end
 
@@ -165,34 +228,40 @@ end
 local FULL_H = 404
 local main = mk("Frame", {
     Name = "Main", Size = UDim2.new(0, 300, 0, FULL_H), Position = UDim2.new(0, 10, 0.12, 0),
-    BackgroundColor3 = C.dark, BorderSizePixel = 0,
+    BackgroundColor3 = Theme.Background,
 }, gui)
-corner(main, 8)
+corner(main, 6, true)
+shadow(main, 20, 0.82)
 
+-- Header: shiki + hub (aksen), label game di kanan
 local title = mk("Frame", {
-    Size = UDim2.new(1, 0, 0, 28), BackgroundColor3 = Color3.fromRGB(38, 42, 54), BorderSizePixel = 0,
+    Size = UDim2.new(1, 0, 0, 28), BackgroundTransparency = 1, Active = true,
 }, main)
-corner(title, 8)
 mk("TextLabel", {
-    Size = UDim2.new(1, -40, 1, 0), Position = UDim2.new(0, 10, 0, 0), BackgroundTransparency = 1,
-    Text = "ShikiHub v1.0 | NBTD 2", TextXAlignment = Enum.TextXAlignment.Left,
-    TextColor3 = Color3.fromRGB(235, 235, 245), Font = Enum.Font.GothamBold, TextSize = 14,
+    Size = UDim2.new(1, -44, 1, 0), Position = UDim2.new(0, 12, 0, 0), BackgroundTransparency = 1,
+    RichText = true,
+    Text = 'shiki<font color="#' .. Theme.Accent:ToHex() .. '">hub</font>  <font color="#76747a" size="12">NBTD 2</font>',
+    TextXAlignment = Enum.TextXAlignment.Left, TextColor3 = Theme.Text, TextSize = 16,
 }, title)
 local minBtn = btn(title, "–", 268, 3, 28, 22, C.gray, 16)
+mk("Frame", {
+    Position = UDim2.new(0, 8, 0, 28), Size = UDim2.new(1, -16, 0, 1),
+    BackgroundColor3 = Theme.Outline, BackgroundTransparency = 0.4,
+}, main)
 
 local body = mk("Frame", {
     Position = UDim2.new(0, 0, 0, 28), Size = UDim2.new(1, 0, 1, -28), BackgroundTransparency = 1,
 }, main)
 
-local tabMacro = btn(body, "Macro", 8, 2, 140, 22, C.blue, 12)
-local tabAuto  = btn(body, "Auto", 152, 2, 140, 22, C.gray, 12)
+local tabMacro = btn(body, "Macro", 8, 4, 140, 22, C.blue, 12)
+local tabAuto  = btn(body, "Auto", 152, 4, 140, 22, C.gray, 12)
 
 local info = mk("TextLabel", {
-    Position = UDim2.new(0, 8, 0, 26), Size = UDim2.new(0, 222, 0, 18), BackgroundTransparency = 1,
-    TextXAlignment = Enum.TextXAlignment.Left, TextColor3 = Color3.fromRGB(190, 200, 225),
-    Font = Enum.Font.Code, TextSize = 11, Text = "Wave - | Cash - | x1",
+    Position = UDim2.new(0, 8, 0, 28), Size = UDim2.new(0, 222, 0, 16), BackgroundTransparency = 1,
+    TextXAlignment = Enum.TextXAlignment.Left, TextColor3 = Theme.Muted,
+    TextSize = 12, Text = "Wave - | Cash - | x1",
 }, body)
-local copyBtn = btn(body, "Copy Log", 234, 26, 58, 18, C.gray, 10)
+local copyBtn = btn(body, "Copy Log", 234, 28, 58, 16, C.gray, 10)
 
 local pageMacro = mk("Frame", {
     Position = UDim2.new(0, 0, 0, 46), Size = UDim2.new(1, 0, 0, 326), BackgroundTransparency = 1,
@@ -216,45 +285,48 @@ local recBtn  = btn(pageMacro, "● Record", 8, 0, 138, 32, C.red, 14)
 local playBtn = btn(pageMacro, "▶ Play", 154, 0, 138, 32, C.green, 14)
 local nameBox = mk("TextBox", {
     Position = UDim2.new(0, 8, 0, 38), Size = UDim2.new(0, 112, 0, 24),
-    BackgroundColor3 = Color3.fromRGB(14, 15, 20), TextColor3 = Color3.new(1, 1, 1),
-    PlaceholderText = "nama makro", PlaceholderColor3 = Color3.fromRGB(120, 125, 140),
-    Text = "", Font = Enum.Font.Code, TextSize = 12, ClearTextOnFocus = false, BorderSizePixel = 0,
+    BackgroundColor3 = Theme.Section, TextColor3 = Theme.Text,
+    PlaceholderText = "nama makro", PlaceholderColor3 = Theme.Placeholder,
+    Text = "", TextSize = 13, ClearTextOnFocus = false,
 }, pageMacro)
-corner(nameBox, 6)
-local saveBtn = btn(pageMacro, "Save", 124, 38, 52, 24, C.blue, 12)
-local loadBtn = btn(pageMacro, "Load", 180, 38, 52, 24, C.green, 12)
+corner(nameBox, 4)
+local saveBtn = btn(pageMacro, "Save", 124, 38, 52, 24, C.gray, 12)
+local loadBtn = btn(pageMacro, "Load", 180, 38, 52, 24, C.gray, 12)
 local delBtn  = btn(pageMacro, "Del", 236, 38, 56, 24, C.red, 12)
 
 local listFrame = mk("ScrollingFrame", {
     Position = UDim2.new(0, 8, 0, 66), Size = UDim2.new(0, 284, 0, 60),
-    BackgroundColor3 = Color3.fromRGB(14, 15, 20), BorderSizePixel = 0, ScrollBarThickness = 3,
+    BackgroundColor3 = Theme.Section, ScrollBarThickness = 3,
+    ScrollBarImageColor3 = Theme.Accent,
     CanvasSize = UDim2.new(0, 0, 0, 0), AutomaticCanvasSize = Enum.AutomaticSize.Y,
 }, pageMacro)
-corner(listFrame, 6)
+corner(listFrame, 4)
 mk("UIListLayout", { SortOrder = Enum.SortOrder.LayoutOrder, Padding = UDim.new(0, 2) }, listFrame)
 
 local console = mk("ScrollingFrame", {
     Position = UDim2.new(0, 8, 0, 130), Size = UDim2.new(0, 284, 0, 160),
-    BackgroundColor3 = Color3.fromRGB(14, 15, 20), BorderSizePixel = 0, ScrollBarThickness = 4,
+    BackgroundColor3 = Theme.Section, ScrollBarThickness = 3,
+    ScrollBarImageColor3 = Theme.Accent,
     CanvasSize = UDim2.new(0, 0, 0, 0), AutomaticCanvasSize = Enum.AutomaticSize.Y,
 }, pageMacro)
-corner(console, 6)
-mk("UIListLayout", { SortOrder = Enum.SortOrder.LayoutOrder, Padding = UDim.new(0, 1) }, console)
+corner(console, 4)
+mk("UIPadding", { PaddingLeft = UDim.new(0, 6), PaddingTop = UDim.new(0, 4) }, console)
+mk("UIListLayout", { SortOrder = Enum.SortOrder.LayoutOrder, Padding = UDim.new(0, 2) }, console)
 
 local lineOrder = 0
 local function renderLine(text, color)
     lineOrder = lineOrder + 1
     mk("TextLabel", {
-        LayoutOrder = lineOrder, Size = UDim2.new(1, -6, 0, 0), AutomaticSize = Enum.AutomaticSize.Y,
+        LayoutOrder = lineOrder, Size = UDim2.new(1, -10, 0, 0), AutomaticSize = Enum.AutomaticSize.Y,
         BackgroundTransparency = 1, TextWrapped = true, TextXAlignment = Enum.TextXAlignment.Left,
-        TextYAlignment = Enum.TextYAlignment.Top, Font = Enum.Font.Code, TextSize = 11,
-        TextColor3 = color or Color3.fromRGB(210, 215, 230), Text = text,
+        TextYAlignment = Enum.TextYAlignment.Top, TextSize = 13,
+        TextColor3 = color or Theme.Text, Text = text,
     }, console)
     local labels = {}
     for _, k in ipairs(console:GetChildren()) do
         if k:IsA("TextLabel") then table.insert(labels, k) end
     end
-    if #labels > 100 then labels[1]:Destroy() end
+    if #labels > 80 then labels[1]:Destroy() end
     task.defer(function() pcall(function() console.CanvasPosition = Vector2.new(0, 1e6) end) end)
 end
 
@@ -278,7 +350,7 @@ end)
 
 local function fmtCash(c) return c and tostring(math.floor(c)) or "?" end
 
--- Log juga disimpan ke file (untuk diagnosis setelah teleport)
+-- Log lengkap disimpan ke file (untuk diagnosis); layar hanya menampilkan baris simpel (say)
 local logBuf, logDirty = {}, false
 local function flushLog()
     if writefile then
@@ -286,15 +358,17 @@ local function flushLog()
     end
     logDirty = false
 end
-local function log(msg, color)
+local function log(msg, color, ui)
     local line = string.format("[W%s %.1fs $%s] %s",
         tostring(state.wave), state.waveTime, fmtCash(state.cash), tostring(msg))
     print("[ShikiHub] " .. line)
-    addLine(line, color)
+    if ui then addLine(tostring(msg), color) end
     table.insert(logBuf, os.date("%H:%M:%S") .. " " .. line)
     if #logBuf > 120 then table.remove(logBuf, 1) end
     logDirty = true
 end
+-- Baris simpel di layar (Place / Sell / Upgrade / Wave, dst)
+local function say(text, color) log(text, color, true) end
 
 -- Baca log sesi sebelumnya SEKARANG (sebelum tertimpa)
 local prevLog
@@ -313,7 +387,7 @@ copyBtn.MouseButton1Click:Connect(function()
     local ok = false
     if setclipboard then ok = pcall(setclipboard, txt)
     elseif toclipboard then ok = pcall(toclipboard, txt) end
-    log(ok and "Log disalin ke clipboard." or "Executor tidak support clipboard.", ok and COL.ok or COL.bad)
+    say(ok and "Log disalin" or "Clipboard tidak support", ok and COL.ok or COL.bad)
 end)
 
 local minimized = false
@@ -324,7 +398,7 @@ minBtn.MouseButton1Click:Connect(function()
     minBtn.Text = minimized and "+" or "–"
 end)
 
--- Drag hanya dari title bar
+-- Drag hanya dari header
 do
     local dragging, dragStart, startPos
     track(title.InputBegan:Connect(function(input)
@@ -693,6 +767,14 @@ do
     end
 end
 
+-- Di dalam match = remote PlaceTower ada (di lobby tidak ada)
+local function matchPresent()
+    local f = getFolder()
+    return (f and f:FindFirstChild(CONFIG.Remotes.Place)) and true or false
+end
+inMatch = matchPresent()
+if inMatch then lastPresent = tick() end
+
 -- Remote yang belum dikonfirmasi: cari otomatis berdasarkan nama
 local detected, lastDetect = {}, {}
 local function detectRemote(key, pats)
@@ -860,6 +942,84 @@ if not Shared then
     end)
 end
 
+----------------------------------------------------------------
+-- NAMA UNIT + LOG MAKRO SIMPEL
+----------------------------------------------------------------
+local unitNames = {}   -- id logis -> nama unit
+local nameQueue = {}
+
+local function unitLabel(id, slot)
+    return unitNames[id] or (slot and ("Slot " .. tostring(slot)) or "?")
+end
+
+-- Place -> "Place Noob #1" | lainnya -> "Sell #1 Noob", "Upgrade #1 Noob", "Target #1 Noob"
+local KIND = { place = "Place", upgrade = "Upgrade", sell = "Sell", target = "Target" }
+local function simpleLine(kind, id, slot)
+    local k = KIND[kind] or kind
+    local nm = unitLabel(id, slot)
+    if k == "Place" then return string.format("Place %s #%d", nm, id) end
+    return string.format("%s #%d %s", k, id, nm)
+end
+
+local function cleanUnitName(n)
+    local pre = string.lower(LocalPlayer.Name) .. "_"
+    if string.lower(n):sub(1, #pre) == pre then n = n:sub(#pre + 1) end
+    return n
+end
+
+-- Cari nama unit dari model tower yang baru muncul di dekat posisi place
+local function findUnitNear(pos)
+    local best, bestD
+    local function consider(inst)
+        if inst:IsA("Model") then
+            local ok, cf = pcall(function() return inst:GetPivot() end)
+            if ok then
+                local p = cf.Position
+                local d = Vector2.new(p.X - pos.X, p.Z - pos.Z).Magnitude
+                if d < 5 and (not bestD or d < bestD) then best, bestD = inst, d end
+            end
+        end
+    end
+    for _, top in ipairs(workspace:GetChildren()) do
+        local ln = string.lower(top.Name)
+        if string.find(ln, "tower", 1, true) or string.find(ln, "unit", 1, true) then
+            consider(top)
+            for _, c in ipairs(top:GetChildren()) do
+                consider(c)
+                if not c:IsA("Model") then
+                    for _, c2 in ipairs(c:GetChildren()) do consider(c2) end
+                end
+            end
+        end
+    end
+    return best and cleanUnitName(best.Name) or nil
+end
+
+-- Diproses di thread skrip sendiri (callback hook tidak boleh menyentuh Instance)
+task.spawn(function()
+    while alive do
+        task.wait(0.25)
+        local now = tick()
+        for i = #nameQueue, 1, -1 do
+            local q = nameQueue[i]
+            if now >= q.due then
+                q.tries = q.tries + 1
+                local nm = findUnitNear(q.pos)
+                if nm or q.tries >= 6 then
+                    table.remove(nameQueue, i)
+                    if nm then
+                        unitNames[q.id] = nm
+                        if q.step then q.step.name = nm end
+                    end
+                    say(simpleLine("place", q.id, q.slot), q.color)
+                else
+                    q.due = now + 0.4
+                end
+            end
+        end
+    end
+end)
+
 -- PlaceTower:InvokeServer(slot, Vector3). Panggilan dari skrip sendiri diabaikan
 -- (Play yang mengurus pelacakannya); panggilan pemain dilacak dan direkam.
 local function onPlace(args, res, wave, t, mine)
@@ -888,7 +1048,11 @@ local function onPlace(args, res, wave, t, mine)
             x = pos.X, y = pos.Y, z = pos.Z, wave = wave, t = t,
         })
         log(string.format("RECORD place #%d slot %s @ (%.1f, %.1f, %.1f) | wave %s t=%.1fs",
-            id, tostring(slot), pos.X, pos.Y, pos.Z, tostring(wave), t), COL.ok)
+            id, tostring(slot), pos.X, pos.Y, pos.Z, tostring(wave), t))
+        table.insert(nameQueue, {
+            id = id, slot = slot, pos = pos, step = steps[#steps],
+            due = tick() + 0.5, tries = 0, color = COL.rec,
+        })
     end
 end
 
@@ -920,7 +1084,8 @@ local function onAction(args, res, wave, t, mine)
     if act == "sell" then removeOwned(id) end
     if recording then
         table.insert(steps, { type = act, id = id, wave = wave, t = t })
-        log(string.format("RECORD %s #%d | wave %s t=%.1fs", act, id, tostring(wave), t), COL.ok)
+        log(string.format("RECORD %s #%d | wave %s t=%.1fs", act, id, tostring(wave), t))
+        say(simpleLine(act, id), COL.rec)
     end
 end
 
@@ -968,7 +1133,10 @@ local function startRecord()
     recording = true
     Shared.recording = true
     refreshButtons()
-    log("RECORD dimulai (place/upgrade/sell/target). Mulai dari match baru supaya nomor tower cocok.", COL.ok)
+    unitNames = {}
+    nameQueue = {}
+    log("RECORD dimulai (place/upgrade/sell/target). Mulai dari match baru supaya nomor tower cocok.")
+    say("Record mulai", COL.rec)
 end
 
 local function stopRecord()
@@ -982,9 +1150,11 @@ local function stopRecord()
         settings.selected = name
         saveSettings()
         nameBox.Text = name
-        log("RECORD selesai. " .. #steps .. " step disimpan sebagai '" .. name .. "'.", COL.ok)
+        log("RECORD selesai. " .. #steps .. " step disimpan sebagai '" .. name .. "'.")
+        say("Record selesai (" .. #steps .. " step)", COL.rec)
     else
         log("RECORD selesai. " .. #steps .. " step (belum tersimpan, tekan Save).", COL.warn)
+        say("Record selesai (" .. #steps .. " step, belum tersimpan)", COL.warn)
     end
     refreshList()
 end
@@ -1039,13 +1209,13 @@ local function stopPlay(silent)
     playing = false
     runToken = runToken + 1
     refreshButtons()
-    if was and not silent then log("PLAY dihentikan.", COL.warn) end
+    if was and not silent then say("Play berhenti", COL.warn) end
 end
 
 local function startPlay()
     if #steps == 0 then log("Belum ada makro (Record atau Load dulu).", COL.bad) return end
-    if not R.Place then
-        log("Bukan di dalam match (remote PlaceTower tidak ada), makro tidak dijalankan.", COL.warn)
+    if not (R.Place and inMatch) then
+        say("Lobby: makro tidak dijalankan", COL.warn)
         return
     end
     if matchOver then
@@ -1059,7 +1229,12 @@ local function startPlay()
     state.waveTime = 0
     lastInvoke = 0
     refreshButtons()
-    log("PLAY mulai, " .. #steps .. " step.", COL.ok)
+    log("PLAY mulai, " .. #steps .. " step.")
+    unitNames, nameQueue = {}, {}
+    for _, st in ipairs(steps) do
+        if st.type == "place" and st.name then unitNames[st.id] = st.name end
+    end
+    say("Play mulai (" .. #steps .. " step)", COL.play)
 
     task.spawn(function()
         for i, s in ipairs(steps) do
@@ -1093,7 +1268,16 @@ local function startPlay()
                 if ok then
                     table.insert(owned, s.id)
                     placedCount = math.max(placedCount, s.id)
-                    log("OK " .. describe(s), COL.ok)
+                    log("OK " .. describe(s))
+                    if s.name then
+                        unitNames[s.id] = s.name
+                        say(simpleLine("place", s.id, s.slot), COL.play)
+                    else
+                        table.insert(nameQueue, {
+                            id = s.id, slot = s.slot, pos = pos, step = s,
+                            due = tick() + 0.5, tries = 0, color = COL.play,
+                        })
+                    end
                 end
             elseif s.type == "upgrade" or s.type == "sell" then
                 local n = serverIndex(s.id)
@@ -1108,7 +1292,8 @@ local function startPlay()
                     end, CONFIG.MaxTries)
                     if ok then
                         if s.type == "sell" then removeOwned(s.id) end
-                        log("OK " .. describe(s), COL.ok)
+                        log("OK " .. describe(s))
+                        say(simpleLine(s.type, s.id), COL.play)
                     end
                 end
             elseif s.type == "target" then
@@ -1120,7 +1305,8 @@ local function startPlay()
                     -- hanya 1x (target kemungkinan berputar otomatis, jangan di-retry)
                     local ok, res = pcall(function() return rem:InvokeServer("Target", n) end)
                     dbg("target", ok and res or "error")
-                    log("OK " .. describe(s), COL.ok)
+                    log("OK " .. describe(s))
+                    say(simpleLine("target", s.id), COL.play)
                 end
             end
         end
@@ -1128,7 +1314,7 @@ local function startPlay()
         if tok == runToken and playing then
             playing = false
             refreshButtons()
-            log("PLAY selesai.", COL.ok)
+            say("Play selesai", COL.play)
         end
     end)
 end
@@ -1160,7 +1346,7 @@ local function scheduleVote()
     if not settings.autoVote then return end
     log("Auto vote " .. settings.difficulty .. " dalam " .. CONFIG.VoteDelay .. " detik...", COL.warn)
     task.delay(CONFIG.VoteDelay, function()
-        if alive and settings.autoVote and not matchOver then
+        if alive and settings.autoVote and not matchOver and inMatch then
             local rem = detectRemote("Vote", {"difficulty"})
             if rem then
                 local ok, res = pcall(callRemote, rem, settings.difficulty)
@@ -1271,6 +1457,7 @@ end
 
 local function scanEndUI()
     local r = { ended = false }
+    if not inMatch then return r end
     if CONFIG.IsMatchEnded then
         local ok, v = pcall(CONFIG.IsMatchEnded)
         if ok and v then r.ended, r.why = true, "config" end
@@ -1424,6 +1611,29 @@ local function onNewMatch()
         task.delay(0.5, function() if alive and not recording then startPlay() end end)
     end
 end
+
+----------------------------------------------------------------
+-- LOBBY GUARD: di lobby (tanpa remote PlaceTower) pemindaian berat dijeda
+----------------------------------------------------------------
+task.spawn(function()
+    while alive do
+        task.wait(1.5)
+        local present = matchPresent()
+        if present then lastPresent = tick() end
+        local now = present or (tick() - lastPresent < CONFIG.LobbyDelay)
+        if now ~= inMatch then
+            inMatch = now
+            if now then
+                say("Masuk match", COL.wave)
+                task.spawn(onNewMatch)
+            else
+                if playing then stopPlay(true) end
+                matchOver = false
+                say("Lobby, makro dijeda", COL.wave)
+            end
+        end
+    end
+end)
 
 ----------------------------------------------------------------
 -- DIAGNOSIS: remote AFK, event server, Idled, teleport, perpindahan karakter
@@ -1599,6 +1809,13 @@ end))
 
 task.spawn(function()
     while alive do
+      if not inMatch then
+        -- Lobby: tidak memindai cash/wave/speed (berat), cukup tunggu
+        if state.wave ~= 0 then state.wave = 0 end
+        state.waveTime = 0
+        info.Text = "Lobby | makro dijeda"
+        task.wait(1)
+      else
         local c = CONFIG.GetCash and safeCall(CONFIG.GetCash) or findCash()
         if type(c) == "number" then state.cash = c end
 
@@ -1618,7 +1835,7 @@ task.spawn(function()
             local oldW = state.wave
             state.wave = w
             state.waveTime = 0
-            log("Wave berganti -> " .. tostring(w))
+            say("Wave " .. tostring(w), COL.wave)
             if w < oldW and w <= 1 then task.spawn(onNewMatch) end
         end
 
@@ -1627,6 +1844,7 @@ task.spawn(function()
             type(speedMode) == "number" and "(m)" or "", activeName or "-",
             matchOver and " | END" or "")
         task.wait(0.1)
+      end
     end
 end)
 
@@ -1635,7 +1853,12 @@ end)
 ----------------------------------------------------------------
 recBtn.MouseButton1Click:Connect(function()
     if playing then log("Stop Play dulu.", COL.warn) return end
-    if recording then stopRecord() else startRecord() end
+    if recording then
+        stopRecord()
+    else
+        if not inMatch then say("Lobby: Record tidak bisa", COL.warn) return end
+        startRecord()
+    end
 end)
 
 playBtn.MouseButton1Click:Connect(function()
@@ -1734,7 +1957,7 @@ local setAutoStart = makeToggle("Auto Start", 8, 64, 170, function(v)
     settings.autoStart = v saveSettings()
     log("Auto Start (Play dari lobby): " .. (v and "ON" or "OFF"), COL.warn)
 end)
-local playNowBtn = btn(pageAuto, "Play Now", 182, 64, 110, 28, C.blue, 12)
+local playNowBtn = btn(pageAuto, "Play Now", 182, 64, 110, 28, C.gray, 12)
 playNowBtn.MouseButton1Click:Connect(function() sendStart(true) end)
 
 setSpeed2 = makeToggle("Auto Speed x2", 8, 96, 284, function(v)
@@ -1761,7 +1984,7 @@ local setAutoVote = makeToggle("Auto Vote", 8, 160, 170, function(v)
     settings.autoVote = v saveSettings()
     if v then scheduleVote() end
 end)
-local diffBtn = btn(pageAuto, "Diff: Medium", 182, 160, 110, 28, C.blue, 12)
+local diffBtn = btn(pageAuto, "Diff: Medium", 182, 160, 110, 28, C.gray, 12)
 diffBtn.MouseButton1Click:Connect(function()
     local idx = 1
     for i, d in ipairs(DIFFS) do if d == settings.difficulty then idx = i end end
@@ -1788,7 +2011,7 @@ local setSellAll = makeToggle("Sell All @Wave", 8, 224, 170, function(v)
 end)
 sellBox = mk("TextBox", {
     Position = UDim2.new(0, 182, 0, 224), Size = UDim2.new(0, 110, 0, 28),
-    BackgroundColor3 = Color3.fromRGB(14, 15, 20), TextColor3 = Color3.new(1, 1, 1),
+    BackgroundColor3 = Theme.Section, TextColor3 = Theme.Text,
     PlaceholderText = "wave", PlaceholderColor3 = Color3.fromRGB(120, 125, 140),
     Text = tostring(settings.sellWave), Font = Enum.Font.Code, TextSize = 13,
     ClearTextOnFocus = false, BorderSizePixel = 0,
@@ -1831,9 +2054,8 @@ task.spawn(function()
         and tick() - lastStart > CONFIG.StartRetry
         and startCount < CONFIG.StartMax
         and not recording and not matchOver
-        and (state.wave or 0) < 1 then
-            local r = scanEndUI()
-            if not r.ended then sendStart(false) end
+        and not inMatch then
+            sendStart(false)
         end
     end
 end)
@@ -1890,7 +2112,7 @@ local function sellAllTowers()
         log("Sell all: tidak ada tower terlacak (hanya tower yang ditaruh sejak skrip aktif).", COL.bad)
         return
     end
-    log("Sell all: " .. total .. " tower dijual...", COL.warn)
+    say("Sell All (" .. total .. " tower)", COL.warn)
     local sold, guard = 0, 0
     while alive and #owned > 0 and guard < total * 3 do
         guard = guard + 1
@@ -1908,8 +2130,7 @@ local function sellAllTowers()
         end
         task.wait(0.15 + math.random() * 0.2)
     end
-    log(string.format("Sell all selesai: %d/%d terjual, sisa %d.", sold, total, #owned),
-        #owned == 0 and COL.ok or COL.warn)
+    say(string.format("Sell All selesai %d/%d", sold, total), #owned == 0 and COL.ok or COL.warn)
 end
 
 local sellArmed = true
@@ -1920,7 +2141,7 @@ task.spawn(function()
         local w = state.wave
         if w < target then
             sellArmed = true
-        elseif settings.sellAll and sellArmed and not matchOver and not recording then
+        elseif settings.sellAll and sellArmed and not matchOver and not recording and inMatch then
             sellArmed = false
             log("Wave " .. tostring(w) .. " tercapai (target " .. target .. "), sell all tower.", COL.warn)
             if playing then stopPlay(true) end
@@ -1976,15 +2197,7 @@ end
 -- STARTUP
 ----------------------------------------------------------------
 task.spawn(function()
-    if prevLog and #prevLog > 0 then
-        local lines = {}
-        for l in prevLog:gmatch("[^\n]+") do table.insert(lines, l) end
-        addLine("== Log sesi sebelumnya (" .. math.min(25, #lines) .. " baris terakhir) ==", COL.warn)
-        for i = math.max(1, #lines - 24), #lines do
-            addLine(lines[i], Color3.fromRGB(150, 155, 170))
-        end
-        addLine("== Akhir log sesi sebelumnya (tekan Copy Log untuk menyalin semua) ==", COL.warn)
-    end
+    say("ShikiHub siap", COL.wave)
 
     task.spawn(function()
         while alive do
@@ -2034,11 +2247,13 @@ task.spawn(function()
     end
     refreshList()
     refreshButtons()
-    pcall(monitorAfkRemotes)
-    pcall(watchServerEvents)
-    pcall(findAfkParts)
-    pcall(watchPlayerAfk)
-    pcall(watchExtra)
+    if CONFIG.Diagnosis then
+        pcall(monitorAfkRemotes)
+        pcall(watchServerEvents)
+        pcall(findAfkParts)
+        pcall(watchPlayerAfk)
+        pcall(watchExtra)
+    end
     log("ShikiHub v1.0 (NBTD 2) siap. IdMode=" .. CONFIG.IdMode
         .. (settings.antiAfk and " | Anti AFK ON." or ""), COL.ok)
 
