@@ -580,6 +580,29 @@ local function waveFromText(text, strict)
     return nil
 end
 
+-- Counter wave di HUD: teks "5/15" dengan konteks "wave" (nama induk atau label saudara)
+local function waveCounterNum(d)
+    local txt = string.lower(stripTags(d.Text))
+    local n = txt:match("^%s*(%d+)%s*/%s*%d+%s*$")
+    if not n then return nil end
+    local cur = d
+    for _ = 1, 3 do
+        if not cur or cur == game then break end
+        if string.find(string.lower(cur.Name), "wave", 1, true) then return tonumber(n) end
+        local par = cur.Parent
+        if par then
+            for _, sib in ipairs(par:GetChildren()) do
+                if sib ~= cur and sib:IsA("TextLabel")
+                and string.find(string.lower(stripTags(sib.Text)), "wave", 1, true) then
+                    return tonumber(n)
+                end
+            end
+        end
+        cur = cur.Parent
+    end
+    return nil
+end
+
 local function argsToStr(t)
     local parts = {}
     local n = t.n or #t
@@ -670,6 +693,23 @@ local function makeWaveFinder()
     local fn, lastSearch = nil, 0
     local WN = {"wave", "currentwave"}
     local function search()
+        local pgHud = LocalPlayer:FindFirstChild("PlayerGui")
+        if pgHud then
+            for _, d in ipairs(pgHud:GetDescendants()) do
+                if d:IsA("TextLabel")
+                and not d:IsDescendantOf(gui)
+                and not inBlockedUI(d)
+                and isVisible(d)
+                and waveCounterNum(d) ~= nil then
+                    log("Wave terdeteksi: counter HUD " .. d:GetFullName(), COL.warn)
+                    return function()
+                        if not d.Parent or not isVisible(d) then return nil end
+                        local n = string.lower(stripTags(d.Text)):match("^%s*(%d+)%s*/%s*%d+%s*$")
+                        return n and tonumber(n) or nil
+                    end
+                end
+            end
+        end
         for _, root in ipairs({LocalPlayer, ReplicatedStorage}) do
             for _, d in ipairs(root:GetDescendants()) do
                 if d:IsA("ValueBase") and hasName(d.Name, WN, true) and readAny(d) ~= nil then
