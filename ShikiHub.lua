@@ -30,7 +30,7 @@ local CONFIG = {
         Skip     = "SkipVote",
         Speed    = "SpeedVote",
         -- Isi kalau auto-detect gagal (nama remote di folder Remotes):
-        Match    = nil,  -- remote Again/replay
+        Match    = "DefeatAction",  -- Play Again: DefeatAction:InvokeServer("PlayAgain")
         Vote     = nil,  -- remote vote difficulty
         Summon   = nil,  -- remote summon
     },
@@ -50,7 +50,9 @@ local CONFIG = {
     SummonAmount = 10,
     SummonDelay  = 1.5,
     SkipInterval = 3,
-    MatchArg     = "Again",
+    MatchArg     = "PlayAgain",
+    AbilityInterval  = 0.3,  -- seberapa sering Auto Ability memeriksa tower (detik)
+    AbilityNoneRetry = 10,   -- tower yang tidak pernah berhasil (tanpa ability) dicoba lagi tiap N detik
     RetryDelay   = 0.4,
     VoteDelay    = 7,
     ActivityInterval = 25,
@@ -102,6 +104,7 @@ local speedMode = "auto"
 local recording, playing = false, false
 local matchOver, lastEnd = false, 0
 local sellRunning = false
+local knownIds, abilityState = {}, {}   -- id tower dari aksi pemain (untuk Auto Ability)
 local inMatch, lastPresent = false, 0   -- false = lobby (pemindaian berat dijeda)
 local runToken = 0
 local steps = {}
@@ -112,6 +115,8 @@ local settings = {
     autoSpeed = 0, autoVote = false, difficulty = "Medium",
     antiAfk = false, autoSummon = false,
     autoSkip = false, sellAll = false, sellWave = 101,
+    autoAbility = false, followTime = true, skipStop = "",
+    randomize = false, posJitter = 1, noSwap = "farm,market", walkToTower = false, walkNear = 12,
     deleted = {},
 }
 local DIFFS = {"Easy", "Medium", "Hard", "Insane", "Nightmare"}
@@ -122,24 +127,15 @@ local DIFFS = {"Easy", "Medium", "Hard", "Insane", "Nightmare"}
 local TweenService = game:GetService("TweenService")
 
 local Theme = {
-    Accent      = Color3.fromRGB(209, 37, 109),
-    Background  = Color3.fromRGB(14, 13, 14),
-    Section     = Color3.fromRGB(22, 20, 24),
-    Other       = Color3.fromRGB(36, 32, 39),
-    Outline     = Color3.fromRGB(41, 37, 45),
-    Text        = Color3.fromRGB(255, 255, 255),
-    Muted       = Color3.fromRGB(165, 164, 165),
-    Placeholder = Color3.fromRGB(185, 185, 185),
-}
-local GRAD       = ColorSequence.new(Color3.new(1, 1, 1), Color3.fromRGB(227, 223, 229))
-local GRAD_PANEL = ColorSequence.new(Color3.new(1, 1, 1), Color3.fromRGB(215, 215, 215))
-
-local C = {
-    red   = Color3.fromRGB(176, 42, 62),
-    green = Theme.Accent,
-    gray  = Theme.Other,
-    blue  = Theme.Accent,
-    dark  = Theme.Background,
+    Accent = Color3.fromRGB(209, 37, 109),
+    Bg     = Color3.fromRGB(13, 12, 15),
+    Row    = Color3.fromRGB(24, 22, 28),
+    Input  = Color3.fromRGB(16, 15, 19),
+    Btn    = Color3.fromRGB(38, 35, 45),
+    Outline = Color3.fromRGB(46, 40, 55),
+    Off    = Color3.fromRGB(52, 47, 62),
+    Text   = Color3.fromRGB(242, 240, 246),
+    Muted  = Color3.fromRGB(135, 130, 146),
 }
 local COL = {
     ok   = Color3.fromRGB(120, 230, 160),
@@ -166,50 +162,16 @@ local function mk(class, props, parent)
     if parent then o.Parent = parent end
     return o
 end
-
-local function shadow(o, blur, transparency)
-    pcall(function()
-        local sh = Instance.new("UIShadow")
-        sh.BlurRadius = UDim.new(0, blur)
-        sh.Transparency = transparency
-        sh.Parent = o
-    end)
-end
-
--- Sudut membulat + gradient halus + outline (gaya Solix)
-local function corner(o, r, panel)
-    mk("UICorner", { CornerRadius = UDim.new(0, r or 4) }, o)
-    mk("UIGradient", { Rotation = 90, Color = panel and GRAD_PANEL or GRAD }, o)
-    mk("UIStroke", {
-        ApplyStrokeMode = Enum.ApplyStrokeMode.Border,
-        Color = Theme.Outline, Transparency = 0.5,
+local function corner(o, r) mk("UICorner", { CornerRadius = UDim.new(0, r or 6) }, o) end
+local function stroke(o, color, tr)
+    return mk("UIStroke", {
+        ApplyStrokeMode = Enum.ApplyStrokeMode.Border, Color = color or Theme.Outline,
+        Transparency = tr or 0.35, Thickness = 1,
     }, o)
 end
 
-local function btn(parent, text, x, y, w, h, color, size)
-    local b = mk("TextButton", {
-        Position = UDim2.new(0, x, 0, y), Size = UDim2.new(0, w, 0, h),
-        BackgroundColor3 = color, Text = text, TextColor3 = Theme.Text,
-        TextSize = size or 13,
-    }, parent)
-    corner(b, 4)
-    local st = b:FindFirstChildOfClass("UIStroke")
-    if st then
-        b.MouseEnter:Connect(function()
-            pcall(function()
-                TweenService:Create(st, TweenInfo.new(0.25, Enum.EasingStyle.Exponential),
-                    { Color = Theme.Accent, Transparency = 0.1 }):Play()
-            end)
-        end)
-        b.MouseLeave:Connect(function()
-            pcall(function()
-                TweenService:Create(st, TweenInfo.new(0.25, Enum.EasingStyle.Exponential),
-                    { Color = Theme.Outline, Transparency = 0.5 }):Play()
-            end)
-        end)
-    end
-    return b
-end
+local info, console, recBtn, playBtn, nameBox, saveBtn, loadBtn, delBtn, listFrame
+local say, saveSettings   -- dideklarasikan lebih dulu, diisi di bawah
 
 local gui = mk("ScreenGui", { Name = "ShikiHubUI", ResetOnSpawn = false, DisplayOrder = 999 })
 pcall(function() gui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling end)
@@ -225,93 +187,329 @@ do
     end
 end
 
-local FULL_H = 404
-local main = mk("Frame", {
-    Name = "Main", Size = UDim2.new(0, 300, 0, FULL_H), Position = UDim2.new(0, 10, 0.12, 0),
-    BackgroundColor3 = Theme.Background,
-}, gui)
-corner(main, 6, true)
-shadow(main, 20, 0.82)
+-- Kerangka UI: window, sidebar (kiri), konten (kanan), log (bawah)
+local UI = { pages = {}, order = {}, setters = {}, refresh = {}, W = 460, H = 322 }
 
--- Header: shiki + hub (aksen), label game di kanan
-local title = mk("Frame", {
-    Size = UDim2.new(1, 0, 0, 28), BackgroundTransparency = 1, Active = true,
-}, main)
-mk("TextLabel", {
-    Size = UDim2.new(1, -44, 1, 0), Position = UDim2.new(0, 12, 0, 0), BackgroundTransparency = 1,
-    RichText = true,
-    Text = 'shiki<font color="#' .. Theme.Accent:ToHex() .. '">hub</font>  <font color="#76747a" size="12">NBTD 2</font>',
-    TextXAlignment = Enum.TextXAlignment.Left, TextColor3 = Theme.Text, TextSize = 16,
-}, title)
-local minBtn = btn(title, "–", 268, 3, 28, 22, C.gray, 16)
-mk("Frame", {
-    Position = UDim2.new(0, 8, 0, 28), Size = UDim2.new(1, -16, 0, 1),
-    BackgroundColor3 = Theme.Outline, BackgroundTransparency = 0.4,
-}, main)
+function UI.drag(handle, target, onTap)
+    local dragging, startIn, startPos, moved = false, nil, nil, false
+    track(handle.InputBegan:Connect(function(i)
+        if i.UserInputType == Enum.UserInputType.Touch or i.UserInputType == Enum.UserInputType.MouseButton1 then
+            dragging, moved, startIn, startPos = true, false, i.Position, target.Position
+            i.Changed:Connect(function()
+                if i.UserInputState == Enum.UserInputState.End then
+                    dragging = false
+                    if not moved and onTap then onTap() end
+                end
+            end)
+        end
+    end))
+    track(UserInputService.InputChanged:Connect(function(i)
+        if dragging and (i.UserInputType == Enum.UserInputType.Touch or i.UserInputType == Enum.UserInputType.MouseMovement) then
+            local d = i.Position - startIn
+            if d.Magnitude > 6 then moved = true end
+            if moved then
+                target.Position = UDim2.new(startPos.X.Scale, startPos.X.Offset + d.X,
+                                            startPos.Y.Scale, startPos.Y.Offset + d.Y)
+            end
+        end
+    end))
+end
 
-local body = mk("Frame", {
-    Position = UDim2.new(0, 0, 0, 28), Size = UDim2.new(1, 0, 1, -28), BackgroundTransparency = 1,
-}, main)
+do
+    local W, H = UI.W, UI.H
+    local main = mk("Frame", {
+        Name = "Main", AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromScale(0.5, 0.5),
+        Size = UDim2.fromOffset(W, H), BackgroundColor3 = Theme.Bg, BackgroundTransparency = 0.03,
+    }, gui)
+    corner(main, 10)
+    stroke(main, Theme.Outline, 0.1)
+    local cam = workspace.CurrentCamera
+    local vp = cam and cam.ViewportSize or Vector2.new(800, 400)
+    mk("UIScale", { Scale = math.max(0.5, math.min(1, (vp.X - 16) / W, (vp.Y - 16) / H)) }, main)
+    UI.main = main
 
-local tabMacro = btn(body, "Macro", 8, 4, 140, 22, C.blue, 12)
-local tabAuto  = btn(body, "Auto", 152, 4, 140, 22, C.gray, 12)
+    -- header
+    local header = mk("Frame", { Size = UDim2.new(1, 0, 0, 34), BackgroundTransparency = 1, Active = true }, main)
+    local logo = mk("TextLabel", {
+        Position = UDim2.fromOffset(10, 6), Size = UDim2.fromOffset(22, 22), BackgroundColor3 = Theme.Accent,
+        Text = "S", TextColor3 = Color3.new(1, 1, 1), TextSize = 14,
+    }, header)
+    corner(logo, 6)
+    mk("TextLabel", {
+        Position = UDim2.fromOffset(38, 0), Size = UDim2.fromOffset(86, 34), BackgroundTransparency = 1,
+        RichText = true, Text = 'shiki<font color="#' .. Theme.Accent:ToHex() .. '">hub</font>',
+        TextColor3 = Theme.Text, TextSize = 16, TextXAlignment = Enum.TextXAlignment.Left,
+    }, header)
+    local pill = mk("TextLabel", {
+        Position = UDim2.fromOffset(120, 6), Size = UDim2.fromOffset(92, 22), BackgroundColor3 = Theme.Row,
+        Text = "🎯  NBTD 2", TextColor3 = Theme.Text, TextSize = 12,
+    }, header)
+    corner(pill, 11)
+    stroke(pill)
+    local minB = mk("TextButton", {
+        AnchorPoint = Vector2.new(1, 0.5), Position = UDim2.new(1, -38, 0.5, 0), Size = UDim2.fromOffset(28, 26),
+        BackgroundTransparency = 1, Text = "–", TextColor3 = Theme.Muted, TextSize = 18,
+    }, header)
+    local closeB = mk("TextButton", {
+        AnchorPoint = Vector2.new(1, 0.5), Position = UDim2.new(1, -8, 0.5, 0), Size = UDim2.fromOffset(28, 26),
+        BackgroundTransparency = 1, Text = "X", TextColor3 = Theme.Muted, TextSize = 14,
+    }, header)
+    mk("Frame", { Position = UDim2.fromOffset(8, 34), Size = UDim2.new(1, -16, 0, 1),
+        BackgroundColor3 = Theme.Accent, BackgroundTransparency = 0.7 }, main)
+    UI.drag(header, main)
 
-local info = mk("TextLabel", {
-    Position = UDim2.new(0, 8, 0, 28), Size = UDim2.new(0, 222, 0, 16), BackgroundTransparency = 1,
-    TextXAlignment = Enum.TextXAlignment.Left, TextColor3 = Theme.Muted,
-    TextSize = 12, Text = "Wave - | Cash - | x1",
-}, body)
-local copyBtn = btn(body, "Copy Log", 234, 28, 58, 16, C.gray, 10)
+    -- tombol mini (saat window disembunyikan)
+    local mini = mk("TextButton", {
+        Position = UDim2.fromOffset(12, 70), Size = UDim2.fromOffset(40, 40), BackgroundColor3 = Theme.Accent,
+        Text = "S", TextColor3 = Color3.new(1, 1, 1), TextSize = 18, Visible = false,
+    }, gui)
+    corner(mini, 12)
+    local function showWin() main.Visible, mini.Visible = true, false end
+    UI.drag(mini, mini, showWin)
+    minB.MouseButton1Click:Connect(function() main.Visible, mini.Visible = false, true end)
+    local armed = 0
+    closeB.MouseButton1Click:Connect(function()
+        if tick() - armed > 3 then
+            armed = tick()
+            closeB.Text = "?"
+            closeB.TextColor3 = COL.bad
+            task.delay(3, function() closeB.Text = "X" closeB.TextColor3 = Theme.Muted end)
+            return
+        end
+        if env.__ShikiHubCleanup then env.__ShikiHubCleanup() end
+    end)
 
-local pageMacro = mk("Frame", {
-    Position = UDim2.new(0, 0, 0, 46), Size = UDim2.new(1, 0, 0, 326), BackgroundTransparency = 1,
-}, body)
-local pageAuto = mk("Frame", {
-    Position = UDim2.new(0, 0, 0, 46), Size = UDim2.new(1, 0, 0, 326), BackgroundTransparency = 1,
-    Visible = false,
-}, body)
+    -- sidebar
+    local side = mk("Frame", { Position = UDim2.fromOffset(8, 40), Size = UDim2.fromOffset(120, 212), BackgroundTransparency = 1 }, main)
+    UI.search = mk("TextBox", {
+        Size = UDim2.new(1, 0, 0, 26), BackgroundColor3 = Theme.Input, Text = "", PlaceholderText = "🔍  Cari",
+        PlaceholderColor3 = Theme.Muted, TextColor3 = Theme.Text, TextSize = 12, ClearTextOnFocus = false,
+        TextXAlignment = Enum.TextXAlignment.Left,
+    }, side)
+    corner(UI.search, 6)
+    stroke(UI.search)
+    mk("UIPadding", { PaddingLeft = UDim.new(0, 8) }, UI.search)
+    UI.menu = mk("Frame", { Position = UDim2.fromOffset(0, 32), Size = UDim2.new(1, 0, 0, 130), BackgroundTransparency = 1 }, side)
+    mk("UIListLayout", { Padding = UDim.new(0, 3), SortOrder = Enum.SortOrder.LayoutOrder }, UI.menu)
+    info = mk("TextLabel", {
+        Position = UDim2.new(0, 2, 1, -40), Size = UDim2.new(1, -2, 0, 40), BackgroundTransparency = 1,
+        TextWrapped = true, TextXAlignment = Enum.TextXAlignment.Left, TextYAlignment = Enum.TextYAlignment.Bottom,
+        TextColor3 = Theme.Muted, TextSize = 11, Text = "Wave - | $- | x1",
+    }, side)
 
-tabMacro.MouseButton1Click:Connect(function()
-    pageMacro.Visible, pageAuto.Visible = true, false
-    tabMacro.BackgroundColor3, tabAuto.BackgroundColor3 = C.blue, C.gray
-end)
-tabAuto.MouseButton1Click:Connect(function()
-    pageMacro.Visible, pageAuto.Visible = false, true
-    tabMacro.BackgroundColor3, tabAuto.BackgroundColor3 = C.gray, C.blue
-end)
+    -- konten (kanan)
+    UI.content = mk("Frame", {
+        Position = UDim2.fromOffset(134, 40), Size = UDim2.fromOffset(W - 142, 212),
+        BackgroundTransparency = 1, ClipsDescendants = true,
+    }, main)
 
--- Halaman Macro
-local recBtn  = btn(pageMacro, "● Record", 8, 0, 138, 32, C.red, 14)
-local playBtn = btn(pageMacro, "▶ Play", 154, 0, 138, 32, C.green, 14)
-local nameBox = mk("TextBox", {
-    Position = UDim2.new(0, 8, 0, 38), Size = UDim2.new(0, 112, 0, 24),
-    BackgroundColor3 = Theme.Section, TextColor3 = Theme.Text,
-    PlaceholderText = "nama makro", PlaceholderColor3 = Theme.Placeholder,
-    Text = "", TextSize = 13, ClearTextOnFocus = false,
-}, pageMacro)
-corner(nameBox, 4)
-local saveBtn = btn(pageMacro, "Save", 124, 38, 52, 24, C.gray, 12)
-local loadBtn = btn(pageMacro, "Load", 180, 38, 52, 24, C.gray, 12)
-local delBtn  = btn(pageMacro, "Del", 236, 38, 56, 24, C.red, 12)
+    -- log (bawah)
+    console = mk("ScrollingFrame", {
+        Position = UDim2.fromOffset(8, 256), Size = UDim2.fromOffset(W - 16, 60), BackgroundColor3 = Theme.Row,
+        ScrollBarThickness = 2, ScrollBarImageColor3 = Theme.Accent,
+        CanvasSize = UDim2.new(), AutomaticCanvasSize = Enum.AutomaticSize.Y,
+    }, main)
+    corner(console, 6)
+    stroke(console)
+    mk("UIPadding", { PaddingLeft = UDim.new(0, 8), PaddingTop = UDim.new(0, 3) }, console)
+    mk("UIListLayout", { SortOrder = Enum.SortOrder.LayoutOrder, Padding = UDim.new(0, 1) }, console)
+end
 
-local listFrame = mk("ScrollingFrame", {
-    Position = UDim2.new(0, 8, 0, 66), Size = UDim2.new(0, 284, 0, 60),
-    BackgroundColor3 = Theme.Section, ScrollBarThickness = 3,
-    ScrollBarImageColor3 = Theme.Accent,
-    CanvasSize = UDim2.new(0, 0, 0, 0), AutomaticCanvasSize = Enum.AutomaticSize.Y,
-}, pageMacro)
-corner(listFrame, 4)
-mk("UIListLayout", { SortOrder = Enum.SortOrder.LayoutOrder, Padding = UDim.new(0, 2) }, listFrame)
+function UI.applySearch()
+    local q = string.lower(UI.search.Text or "")
+    local P = UI.pages[UI.current]
+    if not P then return end
+    for _, r in ipairs(P.rows) do
+        r.frame.Visible = (q == "" or string.find(r.key, q, 1, true) ~= nil)
+    end
+end
 
-local console = mk("ScrollingFrame", {
-    Position = UDim2.new(0, 8, 0, 130), Size = UDim2.new(0, 284, 0, 160),
-    BackgroundColor3 = Theme.Section, ScrollBarThickness = 3,
-    ScrollBarImageColor3 = Theme.Accent,
-    CanvasSize = UDim2.new(0, 0, 0, 0), AutomaticCanvasSize = Enum.AutomaticSize.Y,
-}, pageMacro)
-corner(console, 4)
-mk("UIPadding", { PaddingLeft = UDim.new(0, 6), PaddingTop = UDim.new(0, 4) }, console)
-mk("UIListLayout", { SortOrder = Enum.SortOrder.LayoutOrder, Padding = UDim.new(0, 2) }, console)
+function UI.select(name)
+    UI.current = name
+    for n, P in pairs(UI.pages) do
+        local on = (n == name)
+        P.frame.Visible = on
+        P.bar.Visible = on
+        P.item.BackgroundTransparency = on and 0.82 or 1
+        P.item.TextColor3 = on and Theme.Text or Theme.Muted
+    end
+    UI.applySearch()
+end
+UI.search:GetPropertyChangedSignal("Text"):Connect(UI.applySearch)
+
+function UI.page(name, label)
+    local P = { rows = {}, n = 0 }
+    P.frame = mk("ScrollingFrame", {
+        Size = UDim2.fromScale(1, 1), BackgroundTransparency = 1, ScrollBarThickness = 2,
+        ScrollBarImageColor3 = Theme.Accent, CanvasSize = UDim2.new(),
+        AutomaticCanvasSize = Enum.AutomaticSize.Y, Visible = false,
+    }, UI.content)
+    mk("UIListLayout", { Padding = UDim.new(0, 5), SortOrder = Enum.SortOrder.LayoutOrder }, P.frame)
+    mk("UIPadding", { PaddingRight = UDim.new(0, 5) }, P.frame)
+    UI.order[#UI.order + 1] = name
+    P.item = mk("TextButton", {
+        LayoutOrder = #UI.order, Size = UDim2.new(1, 0, 0, 26), BackgroundColor3 = Theme.Accent,
+        BackgroundTransparency = 1, Text = label, TextColor3 = Theme.Muted, TextSize = 13,
+        TextXAlignment = Enum.TextXAlignment.Left,
+    }, UI.menu)
+    corner(P.item, 6)
+    mk("UIPadding", { PaddingLeft = UDim.new(0, 12) }, P.item)
+    P.bar = mk("Frame", {
+        Size = UDim2.fromOffset(3, 14), Position = UDim2.new(0, -9, 0.5, -7),
+        BackgroundColor3 = Theme.Accent, Visible = false,
+    }, P.item)
+    corner(P.bar, 2)
+    P.item.MouseButton1Click:Connect(function() UI.select(name) end)
+    UI.pages[name] = P
+    return P
+end
+
+function UI.title(P, text)
+    P.n = P.n + 1
+    mk("TextLabel", {
+        LayoutOrder = P.n, Size = UDim2.new(1, 0, 0, 24), BackgroundTransparency = 1, Text = text,
+        TextColor3 = Theme.Text, TextSize = 18, TextXAlignment = Enum.TextXAlignment.Left,
+    }, P.frame)
+end
+
+function UI.row(P, title, desc, rightW)
+    P.n = P.n + 1
+    local row = mk("Frame", {
+        LayoutOrder = P.n, Size = UDim2.new(1, 0, 0, desc and 44 or 34), BackgroundColor3 = Theme.Row,
+    }, P.frame)
+    corner(row, 6)
+    local tw = -(rightW or 56) - 18
+    mk("TextLabel", {
+        Position = UDim2.fromOffset(10, desc and 5 or 0), Size = UDim2.new(1, tw, 0, desc and 18 or 34),
+        BackgroundTransparency = 1, Text = title, TextColor3 = Theme.Text, TextSize = 13,
+        TextXAlignment = Enum.TextXAlignment.Left, TextTruncate = Enum.TextTruncate.AtEnd,
+    }, row)
+    if desc then
+        mk("TextLabel", {
+            Position = UDim2.fromOffset(10, 23), Size = UDim2.new(1, tw, 0, 15), BackgroundTransparency = 1,
+            Text = desc, TextColor3 = Theme.Muted, TextSize = 11, TextXAlignment = Enum.TextXAlignment.Left,
+            TextTruncate = Enum.TextTruncate.AtEnd,
+        }, row)
+    end
+    P.rows[#P.rows + 1] = { frame = row, key = string.lower(title .. " " .. (desc or "")) }
+    return row
+end
+
+-- baris tombol (1 atau lebih tombol sejajar)
+function UI.buttons(P, defs)
+    P.n = P.n + 1
+    local holder = mk("Frame", { LayoutOrder = P.n, Size = UDim2.new(1, 0, 0, 32), BackgroundTransparency = 1 }, P.frame)
+    mk("UIListLayout", { FillDirection = Enum.FillDirection.Horizontal, Padding = UDim.new(0, 5) }, holder)
+    local n, out, key = #defs, {}, ""
+    for i, d in ipairs(defs) do
+        local b = mk("TextButton", {
+            Size = UDim2.new(1 / n, -math.floor(5 * (n - 1) / n), 1, 0), BackgroundColor3 = d.color or Theme.Btn,
+            Text = d.text, TextColor3 = Theme.Text, TextSize = 13,
+        }, holder)
+        corner(b, 6)
+        if d.cb then b.MouseButton1Click:Connect(d.cb) end
+        out[i] = b
+        key = key .. " " .. string.lower(d.text)
+    end
+    P.rows[#P.rows + 1] = { frame = holder, key = key }
+    return out
+end
+
+-- toggle (pill) terikat ke settings[key]
+function UI.toggle(P, title, desc, key, cb)
+    local row = UI.row(P, title, desc, 44)
+    local pill = mk("Frame", {
+        AnchorPoint = Vector2.new(1, 0.5), Position = UDim2.new(1, -10, 0.5, 0),
+        Size = UDim2.fromOffset(40, 20), BackgroundColor3 = Theme.Off,
+    }, row)
+    corner(pill, 10)
+    local knob = mk("Frame", { Position = UDim2.fromOffset(3, 3), Size = UDim2.fromOffset(14, 14), BackgroundColor3 = Color3.new(1, 1, 1) }, pill)
+    corner(knob, 7)
+    local function set(v, silent)
+        local goal = v and UDim2.fromOffset(23, 3) or UDim2.fromOffset(3, 3)
+        pill.BackgroundColor3 = v and Theme.Accent or Theme.Off
+        if silent then
+            knob.Position = goal
+        else
+            pcall(function() TweenService:Create(knob, TweenInfo.new(0.12), { Position = goal }):Play() end)
+            settings[key] = v
+            saveSettings()
+            say(title .. ": " .. (v and "ON" or "OFF"), COL.warn)
+            if cb then cb(v) end
+        end
+    end
+    local click = mk("TextButton", { Size = UDim2.fromScale(1, 1), BackgroundTransparency = 1, Text = "" }, row)
+    click.MouseButton1Click:Connect(function()
+        local cur = settings[key]
+        if key == "followTime" then cur = cur ~= false else cur = cur == true end
+        set(not cur)
+    end)
+    UI.setters[key] = set
+    UI.refresh[#UI.refresh + 1] = function()
+        local v = settings[key]
+        if key == "followTime" then v = v ~= false else v = v == true end
+        set(v, true)
+    end
+    return set
+end
+
+-- kotak isian di kanan baris: kind = "num" | "int" | "text"
+function UI.input(P, title, desc, key, kind, lo, hi, ph)
+    local w = (kind == "text") and 112 or 64
+    local row = UI.row(P, title, desc, w)
+    local box = mk("TextBox", {
+        AnchorPoint = Vector2.new(1, 0.5), Position = UDim2.new(1, -10, 0.5, 0), Size = UDim2.fromOffset(w, 24),
+        BackgroundColor3 = Theme.Input, Text = tostring(settings[key] or ""), PlaceholderText = ph or "",
+        PlaceholderColor3 = Theme.Muted, TextColor3 = Theme.Text, TextSize = 12, ClearTextOnFocus = false,
+    }, row)
+    corner(box, 6)
+    stroke(box, Theme.Accent, 0.55)
+    box.FocusLost:Connect(function()
+        local v
+        if kind == "text" then
+            v = box.Text
+        else
+            v = tonumber((box.Text:gsub(",", ".")))
+            if v == nil then box.Text = tostring(settings[key] or "") return end
+            v = math.clamp(v, lo, hi)
+            if kind == "int" then v = math.floor(v) end
+        end
+        settings[key] = v
+        saveSettings()
+        box.Text = tostring(v)
+        say(title .. ": " .. tostring(v), COL.wave)
+    end)
+    UI.refresh[#UI.refresh + 1] = function() box.Text = tostring(settings[key] or "") end
+    return box
+end
+
+-- baris pilihan (ketuk untuk ganti ke opsi berikutnya)
+function UI.cycle(P, title, desc, opts, get, set, fmt)
+    local row = UI.row(P, title, desc, 70)
+    local val = mk("TextLabel", {
+        AnchorPoint = Vector2.new(1, 0.5), Position = UDim2.new(1, -10, 0.5, 0), Size = UDim2.fromOffset(64, 22),
+        BackgroundColor3 = Theme.Input, TextColor3 = Theme.Accent, TextSize = 12, Text = "",
+    }, row)
+    corner(val, 6)
+    stroke(val, Theme.Accent, 0.6)
+    local function show()
+        local v = get()
+        val.Text = fmt and fmt(v) or tostring(v)
+    end
+    local click = mk("TextButton", { Size = UDim2.fromScale(1, 1), BackgroundTransparency = 1, Text = "" }, row)
+    click.MouseButton1Click:Connect(function()
+        local idx = 1
+        for i, o in ipairs(opts) do if o == get() then idx = i end end
+        set(opts[(idx % #opts) + 1])
+        show()
+    end)
+    UI.refresh[#UI.refresh + 1] = show
+    show()
+end
+
+function UI.refreshAll()
+    for _, f in ipairs(UI.refresh) do pcall(f) end
+end
 
 local lineOrder = 0
 local function renderLine(text, color)
@@ -319,14 +517,14 @@ local function renderLine(text, color)
     mk("TextLabel", {
         LayoutOrder = lineOrder, Size = UDim2.new(1, -10, 0, 0), AutomaticSize = Enum.AutomaticSize.Y,
         BackgroundTransparency = 1, TextWrapped = true, TextXAlignment = Enum.TextXAlignment.Left,
-        TextYAlignment = Enum.TextYAlignment.Top, TextSize = 13,
+        TextYAlignment = Enum.TextYAlignment.Top, TextSize = 12,
         TextColor3 = color or Theme.Text, Text = text,
     }, console)
     local labels = {}
     for _, k in ipairs(console:GetChildren()) do
         if k:IsA("TextLabel") then table.insert(labels, k) end
     end
-    if #labels > 80 then labels[1]:Destroy() end
+    if #labels > 60 then labels[1]:Destroy() end
     task.defer(function() pcall(function() console.CanvasPosition = Vector2.new(0, 1e6) end) end)
 end
 
@@ -368,7 +566,7 @@ local function log(msg, color, ui)
     logDirty = true
 end
 -- Baris simpel di layar (Place / Sell / Upgrade / Wave, dst)
-local function say(text, color) log(text, color, true) end
+function say(text, color) log(text, color, true) end
 
 -- Baca log sesi sebelumnya SEKARANG (sebelum tertimpa)
 local prevLog
@@ -378,46 +576,41 @@ if isfile and readfile then
     end)
 end
 
-copyBtn.MouseButton1Click:Connect(function()
-    local txt = ""
-    if prevLog and #prevLog > 0 then
-        txt = "== SESI SEBELUMNYA ==\n" .. prevLog .. "\n"
-    end
-    txt = txt .. "== SESI INI ==\n" .. table.concat(logBuf, "\n")
-    local ok = false
-    if setclipboard then ok = pcall(setclipboard, txt)
-    elseif toclipboard then ok = pcall(toclipboard, txt) end
-    say(ok and "Log disalin" or "Clipboard tidak support", ok and COL.ok or COL.bad)
-end)
-
-local minimized = false
-minBtn.MouseButton1Click:Connect(function()
-    minimized = not minimized
-    body.Visible = not minimized
-    main.Size = minimized and UDim2.new(0, 170, 0, 28) or UDim2.new(0, 300, 0, FULL_H)
-    minBtn.Text = minimized and "+" or "–"
-end)
-
--- Drag hanya dari header
+-- Halaman Macro
 do
-    local dragging, dragStart, startPos
-    track(title.InputBegan:Connect(function(input)
-        if input.UserInputType == Enum.UserInputType.MouseButton1
-        or input.UserInputType == Enum.UserInputType.Touch then
-            dragging, dragStart, startPos = true, input.Position, main.Position
-            input.Changed:Connect(function()
-                if input.UserInputState == Enum.UserInputState.End then dragging = false end
-            end)
-        end
-    end))
-    track(UserInputService.InputChanged:Connect(function(input)
-        if dragging and (input.UserInputType == Enum.UserInputType.MouseMovement
-        or input.UserInputType == Enum.UserInputType.Touch) then
-            local d = input.Position - dragStart
-            main.Position = UDim2.new(startPos.X.Scale, startPos.X.Offset + d.X,
-                                      startPos.Y.Scale, startPos.Y.Offset + d.Y)
-        end
-    end))
+    local P = UI.page("macro", "🎮  Macro")
+    UI.title(P, "Macro")
+    local b = UI.buttons(P, {
+        { text = "● Record", color = Color3.fromRGB(176, 42, 62) },
+        { text = "▶ Play", color = Theme.Accent },
+    })
+    recBtn, playBtn = b[1], b[2]
+    P.n = P.n + 1
+    nameBox = mk("TextBox", {
+        LayoutOrder = P.n, Size = UDim2.new(1, 0, 0, 30), BackgroundColor3 = Theme.Input, Text = "",
+        PlaceholderText = "nama makro", PlaceholderColor3 = Theme.Muted, TextColor3 = Theme.Text,
+        TextSize = 13, ClearTextOnFocus = false,
+    }, P.frame)
+    corner(nameBox, 6)
+    stroke(nameBox)
+    local b2 = UI.buttons(P, {
+        { text = "💾 Save" }, { text = "📂 Load" }, { text = "🗑 Hapus", color = Color3.fromRGB(176, 42, 62) },
+    })
+    saveBtn, loadBtn, delBtn = b2[1], b2[2], b2[3]
+    P.n = P.n + 1
+    listFrame = mk("ScrollingFrame", {
+        LayoutOrder = P.n, Size = UDim2.new(1, 0, 0, 62), BackgroundColor3 = Theme.Input,
+        ScrollBarThickness = 2, ScrollBarImageColor3 = Theme.Accent, CanvasSize = UDim2.new(),
+        AutomaticCanvasSize = Enum.AutomaticSize.Y,
+    }, P.frame)
+    corner(listFrame, 6)
+    stroke(listFrame)
+    mk("UIListLayout", { SortOrder = Enum.SortOrder.LayoutOrder, Padding = UDim.new(0, 2) }, listFrame)
+    mk("UIPadding", { PaddingLeft = UDim.new(0, 4), PaddingRight = UDim.new(0, 4), PaddingTop = UDim.new(0, 3) }, listFrame)
+    UI.toggle(P, "Auto Play makro", "Mulai otomatis saat match dimulai", "autoPlay")
+    UI.toggle(P, "Ikuti waktu record", "OFF = hanya menunggu wave dan cash", "followTime")
+    UI.toggle(P, "Jalan ke tower", "Mendekati tower sebelum place/upgrade/sell", "walkToTower")
+    UI.input(P, "Jarak berhenti", "stud dari tower (3 - 100)", "walkNear", "num", 3, 100, "12")
 end
 
 local function refreshButtons()
@@ -441,7 +634,7 @@ local function ensureDir()
 end
 local function macroPath(n) return CONFIG.MacroDir .. "/" .. n .. ".json" end
 
-local function saveSettings()
+function saveSettings()
     if writefile then
         pcall(function() writefile(CONFIG.SettingsFile, HttpService:JSONEncode(settings)) end)
     end
@@ -492,23 +685,22 @@ local function listMacros()
     return out
 end
 
-local nameBoxRef = nameBox
 local function refreshList()
     for _, c in ipairs(listFrame:GetChildren()) do
         if c:IsA("TextButton") then c:Destroy() end
     end
     for i, n in ipairs(listMacros()) do
         local b = mk("TextButton", {
-            LayoutOrder = i, Size = UDim2.new(1, -6, 0, 20),
-            BackgroundColor3 = (n == selectedName) and C.blue or C.gray,
-            Text = ((n == activeName) and "✔ " or "") .. n,
-            TextColor3 = Color3.new(1, 1, 1), Font = Enum.Font.Code, TextSize = 12,
-            TextXAlignment = Enum.TextXAlignment.Left, BorderSizePixel = 0,
+            LayoutOrder = i, Size = UDim2.new(1, 0, 0, 22),
+            BackgroundColor3 = (n == selectedName) and Theme.Accent or Theme.Row,
+            Text = ((n == activeName) and "✔ " or "") .. n, TextColor3 = Theme.Text, TextSize = 12,
+            TextXAlignment = Enum.TextXAlignment.Left,
         }, listFrame)
         corner(b, 4)
+        mk("UIPadding", { PaddingLeft = UDim.new(0, 8) }, b)
         b.MouseButton1Click:Connect(function()
             selectedName = n
-            nameBoxRef.Text = n
+            nameBox.Text = n
             refreshList()
         end)
     end
@@ -1102,6 +1294,9 @@ local function onAction(args, res, wave, t, mine)
     local act, n = args[1], args[2]
     if type(act) ~= "string" then return end
     act = string.lower(act)
+    local nn = tonumber(n)
+    if nn and (act == "ability" or act == "upgrade" or act == "target") then knownIds[nn] = true
+    elseif nn and act == "sell" then knownIds[nn] = nil end
     if act ~= "upgrade" and act ~= "sell" and act ~= "target" then return end
     log("Terlihat " .. act .. " #" .. tostring(n) .. " | hasil: " .. tostring(res and res[1])
         .. " | mine=" .. tostring(mine), COL.warn)
@@ -1244,6 +1439,116 @@ local function retryInvoke(tok, label, fn, maxTries)
     return false
 end
 
+----------------------------------------------------------------
+-- ACAK POSISI + JALAN KE TOWER (dari TD Macro)
+-- Dibungkus tabel X agar tidak menambah variabel local.
+----------------------------------------------------------------
+local X = { towerPos = {} }
+
+function X.norm(v) return (tostring(v or ""):lower():gsub("[%s%p_]+", "")) end
+
+-- unit farm = tidak ditukar dengan turret: cocok nama, #nomor step, atau slotN
+function X.isFarm(st)
+    local nm = X.norm(st.name)
+    for raw in tostring(settings.noSwap or ""):gmatch("[^,]+") do
+        local tok = raw:gsub("^%s+", ""):gsub("%s+$", "")
+        local num = tok:match("^#(%d+)$")
+        local slot = tok:lower():match("^slot(%d+)$")
+        if num then
+            if st.id == tonumber(num) then return true end
+        elseif slot then
+            if tostring(st.slot) == slot then return true end
+        else
+            local k = X.norm(tok)
+            if k ~= "" and nm ~= "" and string.find(nm, k, 1, true) then return true end
+        end
+    end
+    return false
+end
+
+-- Turret saling tukar posisi (urutan step tetap). Unit farm hanya bertukar dengan farm lain
+-- dan digeser sedikit (posJitter) saat place.
+function X.plan(list)
+    if not settings.randomize then return nil end
+    local plan = { pos = {}, jit = {} }
+    local tIds, tPos, fIds, fPos = {}, {}, {}, {}
+    for _, st in ipairs(list) do
+        if st.type == "place" then
+            local p = Vector3.new(st.x, st.y, st.z)
+            if X.isFarm(st) then
+                fIds[#fIds + 1], fPos[#fPos + 1] = st.id, p
+            else
+                tIds[#tIds + 1], tPos[#tPos + 1] = st.id, p
+            end
+        end
+    end
+    local function shuffle(t)
+        for i = #t, 2, -1 do
+            local j = math.random(1, i)
+            t[i], t[j] = t[j], t[i]
+        end
+    end
+    shuffle(tPos)
+    shuffle(fPos)
+    for k, id in ipairs(tIds) do plan.pos[id] = tPos[k] end
+    for k, id in ipairs(fIds) do plan.pos[id] = fPos[k] plan.jit[id] = true end
+    say(string.format("Acak: %d turret ditukar, %d farm digeser", #tIds, #fIds), COL.wave)
+    log("[ACAK] turret=" .. #tIds .. " farm=" .. #fIds)
+    return plan
+end
+
+function X.placePos(plan, st)
+    local p = Vector3.new(st.x, st.y, st.z)
+    if not plan then return p end
+    p = plan.pos[st.id] or p
+    if plan.jit[st.id] then
+        local j = math.max(0, tonumber(settings.posJitter) or 1)
+        local ang, r = math.random() * math.pi * 2, j * math.sqrt(math.random())
+        p = Vector3.new(p.X + math.cos(ang) * r, p.Y, p.Z + math.sin(ang) * r)
+    end
+    return p
+end
+
+function X.walkTo(pos, tok)
+    local near = math.clamp(tonumber(settings.walkNear) or 12, 3, 100)
+    local function parts()
+        local ch = LocalPlayer.Character
+        local hum = ch and ch:FindFirstChildOfClass("Humanoid")
+        local hrp = ch and ch:FindFirstChild("HumanoidRootPart")
+        if hum and hrp and hum.Health > 0 then return hum, hrp end
+        return nil
+    end
+    local function dist(a, b) return Vector2.new(a.X - b.X, a.Z - b.Z).Magnitude end
+    local hum, hrp = parts()
+    if not hum or dist(hrp.Position, pos) <= near then return end
+    local wps
+    pcall(function()
+        local path = game:GetService("PathfindingService"):CreatePath({ AgentRadius = 2, AgentHeight = 5, AgentCanJump = true })
+        path:ComputeAsync(hrp.Position, pos)
+        if path.Status == Enum.PathStatus.Success then wps = path:GetWaypoints() end
+    end)
+    if not wps or #wps == 0 then wps = { { Position = pos, Action = Enum.PathWaypointAction.Walk } } end
+    local t0 = os.clock()
+    for i, wp in ipairs(wps) do
+        if not (i == 1 and #wps > 1) then
+            if wp.Action == Enum.PathWaypointAction.Jump then hum.Jump = true end
+            hum:MoveTo(wp.Position)
+            local wt = os.clock()
+            while active(tok) and settings.walkToTower do
+                local h2, r2 = parts()
+                if not h2 then return end
+                if dist(r2.Position, pos) <= near then return end
+                if dist(r2.Position, wp.Position) < 3.5 then break end
+                local el = os.clock() - wt
+                if el > 2.5 then h2:MoveTo(wp.Position) h2.Jump = true end
+                if el > 4 or os.clock() - t0 > 20 then break end
+                task.wait(0.1)
+            end
+            if not (active(tok) and settings.walkToTower) or os.clock() - t0 > 20 then return end
+        end
+    end
+end
+
 local function stopPlay(silent)
     local was = playing
     playing = false
@@ -1275,12 +1580,14 @@ local function startPlay()
         if st.type == "place" and st.name then unitNames[st.id] = st.name end
     end
     say("Play mulai (" .. #steps .. " step)", COL.play)
+    X.towerPos = {}
+    local plan = X.plan(steps)
 
     task.spawn(function()
         for i, s in ipairs(steps) do
             if not active(tok) then break end
             local reached = waitFor(tok, function()
-                return state.wave > s.wave or (state.wave == s.wave and state.waveTime >= s.t)
+                return state.wave > s.wave or (state.wave == s.wave and (settings.followTime == false or state.waveTime >= s.t))
             end)
             if not reached then break end
 
@@ -1290,22 +1597,22 @@ local function startPlay()
             log(string.format("Step %d/%d: %s (rekaman wave %s t=%.1fs)",
                 i, #steps, describe(s), tostring(s.wave), s.t))
 
+            -- posisi target step ini (place: posisi hasil acak; lainnya: posisi tower yang sudah ditaruh)
+            local curPos = (s.type == "place") and X.placePos(plan, s) or X.towerPos[s.id]
+            if settings.walkToTower and curPos then
+                pcall(X.walkTo, curPos, tok)
+                if not active(tok) then break end
+            end
+
             if s.type == "place" then
-                local pos = Vector3.new(s.x, s.y, s.z)
-                local tries = 0
+                local pos = curPos
                 local ok = retryInvoke(tok, "Place #" .. s.id, function()
                     local rem = R.Place
                     if not rem then return false end
-                    tries = tries + 1
-                    local p = pos
-                    if CONFIG.PosJitter > 0 and tries <= 2 then
-                        local j = CONFIG.PosJitter
-                        p = Vector3.new(pos.X + (math.random() * 2 - 1) * j, pos.Y,
-                                        pos.Z + (math.random() * 2 - 1) * j)
-                    end
-                    return rem:InvokeServer(s.slot, p)
+                    return rem:InvokeServer(s.slot, pos)
                 end)
                 if ok then
+                    X.towerPos[s.id] = pos
                     table.insert(owned, s.id)
                     placedCount = math.max(placedCount, s.id)
                     log("OK " .. describe(s))
@@ -1643,6 +1950,7 @@ local function onNewMatch()
     log("Match baru terdeteksi.", COL.warn)
     endedUntil = 0
     if not recording then resetTowers() end
+    knownIds, abilityState = {}, {}
     state.remoteSpeed = nil
     if settings.autoSpeed > 0 then task.delay(2, applySpeed) end
     scheduleVote()
@@ -1944,11 +2252,11 @@ delBtn.MouseButton1Click:Connect(function()
         delArm = tick()
         delBtn.Text = "Yakin?"
         log("Tekan Del sekali lagi untuk menghapus '" .. selectedName .. "'.", COL.warn)
-        task.delay(3, function() delBtn.Text = "Del" end)
+        task.delay(3, function() delBtn.Text = "🗑 Hapus" end)
         return
     end
     delArm = 0
-    delBtn.Text = "Del"
+    delBtn.Text = "🗑 Hapus"
     local n = selectedName
     local p = macroPath(n)
 
@@ -1967,121 +2275,68 @@ delBtn.MouseButton1Click:Connect(function()
 end)
 
 ----------------------------------------------------------------
--- HALAMAN AUTO (toggle)
+-- HALAMAN: ACAK, AUTO, CONFIG
 ----------------------------------------------------------------
-local function makeToggle(label, x, y, w, onChange)
-    local b = btn(pageAuto, label, x, y, w, 28, C.gray, 12)
-    local on = false
-    local function set(v, silent)
-        on = v and true or false
-        b.Text = label .. ": " .. (on and "ON" or "OFF")
-        b.BackgroundColor3 = on and C.green or C.gray
-        if not silent and onChange then onChange(on) end
-    end
-    b.MouseButton1Click:Connect(function() set(not on) end)
-    set(false, true)
-    return set
+do
+    local P = UI.page("acak", "🎲  Acak")
+    UI.title(P, "Acak")
+    UI.toggle(P, "Acak posisi tower", "Turret saling tukar posisi, urutan step tetap", "randomize")
+    UI.input(P, "Geser unit farm", "stud maks (0 - 5)", "posJitter", "num", 0, 5, "1")
+    UI.input(P, "Unit farm", "tanpa tukar: nama, #step, slotN", "noSwap", "text", nil, nil, "farm,market")
 end
 
-local setSpeed2, setSpeed3
+do
+    local P = UI.page("auto", "⚡  Auto")
+    UI.title(P, "Auto")
+    UI.toggle(P, "Auto Start", "Kirim Play dari lobby", "autoStart")
+    UI.buttons(P, { { text = "▶  Play Now (lobby)", cb = function() sendStart(true) end } })
+    UI.toggle(P, "Auto Replay", "Play Again saat match selesai", "autoReplay")
+    UI.cycle(P, "Speed otomatis", "vote speed saat match", { 0, 2, 3 },
+        function() return settings.autoSpeed or 0 end,
+        function(v)
+            settings.autoSpeed = v
+            saveSettings()
+            say("Speed otomatis: " .. (v == 0 and "Off" or ("x" .. v)), COL.warn)
+            if v > 0 then applySpeed() end
+        end,
+        function(v) return v == 0 and "Off" or ("x" .. tostring(v)) end)
+    UI.toggle(P, "Auto Vote Difficulty", nil, "autoVote", function(v) if v then scheduleVote() end end)
+    UI.cycle(P, "Difficulty", nil, DIFFS,
+        function() return settings.difficulty end,
+        function(v) settings.difficulty = v saveSettings() end)
+    UI.toggle(P, "Auto Skip Wave", "Vote skip tiap wave", "autoSkip")
+    UI.input(P, "Stop skip di wave", "contoh: 3,5,7", "skipStop", "text", nil, nil, "3,5,7")
+    UI.toggle(P, "Auto Ability", "Nyalakan ability setelah cooldown", "autoAbility")
+    UI.toggle(P, "Auto Summon x" .. CONFIG.SummonAmount, "Berjalan di lobby", "autoSummon")
+    UI.toggle(P, "Sell All @Wave", "Jual semua tower saat wave tercapai", "sellAll")
+    UI.input(P, "Wave sell all", "minimal 2", "sellWave", "int", 2, 999, "101")
+end
 
-local setAutoPlay = makeToggle("Auto Play Makro", 8, 0, 284, function(v)
-    settings.autoPlay = v saveSettings()
-    log("Auto Play makro: " .. (v and "ON" or "OFF"), COL.warn)
-end)
-local setAutoReplay = makeToggle("Auto Replay", 8, 32, 284, function(v)
-    settings.autoReplay = v saveSettings()
-    log("Auto Replay: " .. (v and "ON" or "OFF"), COL.warn)
-end)
-local setAutoStart = makeToggle("Auto Start", 8, 64, 170, function(v)
-    settings.autoStart = v saveSettings()
-    log("Auto Start (Play dari lobby): " .. (v and "ON" or "OFF"), COL.warn)
-end)
-local playNowBtn = btn(pageAuto, "Play Now", 182, 64, 110, 28, C.gray, 12)
-playNowBtn.MouseButton1Click:Connect(function() sendStart(true) end)
+do
+    local P = UI.page("config", "⚙️  Config")
+    UI.title(P, "Config")
+    UI.toggle(P, "Anti AFK", "Cegah kick karena idle", "antiAfk", function(v) setAntiAfk(v) end)
+    UI.cycle(P, "Hitung speed", "sumber kecepatan timer makro", { "auto", 1, 2, 3 },
+        function() return speedMode end,
+        function(v) speedMode = v end,
+        function(v) return v == "auto" and "Auto" or ("x" .. tostring(v)) end)
+    UI.buttons(P, { { text = "📋  Copy Log", cb = function()
+        local txt = ""
+        if prevLog and #prevLog > 0 then txt = "== SESI SEBELUMNYA ==\n" .. prevLog .. "\n" end
+        txt = txt .. "== SESI INI ==\n" .. table.concat(logBuf, "\n")
+        local ok = false
+        if setclipboard then ok = pcall(setclipboard, txt)
+        elseif toclipboard then ok = pcall(toclipboard, txt) end
+        say(ok and "Log disalin" or "Clipboard tidak support", ok and COL.ok or COL.bad)
+    end } })
+    UI.buttons(P, { { text = "🧹  Bersihkan log layar", cb = function()
+        for _, c in ipairs(console:GetChildren()) do
+            if c:IsA("TextLabel") then c:Destroy() end
+        end
+    end } })
+end
 
-setSpeed2 = makeToggle("Auto Speed x2", 8, 96, 284, function(v)
-    if v then
-        settings.autoSpeed = 2
-        setSpeed3(false, true)
-        applySpeed()
-    elseif settings.autoSpeed == 2 then
-        settings.autoSpeed = 0
-    end
-    saveSettings()
-end)
-setSpeed3 = makeToggle("Auto Speed x3", 8, 128, 284, function(v)
-    if v then
-        settings.autoSpeed = 3
-        setSpeed2(false, true)
-        applySpeed()
-    elseif settings.autoSpeed == 3 then
-        settings.autoSpeed = 0
-    end
-    saveSettings()
-end)
-local setAutoVote = makeToggle("Auto Vote", 8, 160, 170, function(v)
-    settings.autoVote = v saveSettings()
-    if v then scheduleVote() end
-end)
-local diffBtn = btn(pageAuto, "Diff: Medium", 182, 160, 110, 28, C.gray, 12)
-diffBtn.MouseButton1Click:Connect(function()
-    local idx = 1
-    for i, d in ipairs(DIFFS) do if d == settings.difficulty then idx = i end end
-    settings.difficulty = DIFFS[(idx % #DIFFS) + 1]
-    diffBtn.Text = "Diff: " .. settings.difficulty
-    saveSettings()
-end)
-local setAntiAfkToggle = makeToggle("Anti AFK", 8, 192, 138, function(v)
-    settings.antiAfk = v
-    setAntiAfk(v)
-    saveSettings()
-    log("Anti AFK: " .. (v and "ON" or "OFF"), COL.warn)
-end)
-local setAutoSummon = makeToggle("Summon x" .. CONFIG.SummonAmount, 154, 192, 138, function(v)
-    settings.autoSummon = v
-    saveSettings()
-    log("Auto Summon x" .. CONFIG.SummonAmount .. ": " .. (v and "ON" or "OFF"), COL.warn)
-end)
-local sellBox
-local setSellAll = makeToggle("Sell All @Wave", 8, 224, 170, function(v)
-    settings.sellAll = v
-    saveSettings()
-    log("Sell All @Wave " .. tostring(settings.sellWave) .. ": " .. (v and "ON" or "OFF"), COL.warn)
-end)
-sellBox = mk("TextBox", {
-    Position = UDim2.new(0, 182, 0, 224), Size = UDim2.new(0, 110, 0, 28),
-    BackgroundColor3 = Theme.Section, TextColor3 = Theme.Text,
-    PlaceholderText = "wave", PlaceholderColor3 = Color3.fromRGB(120, 125, 140),
-    Text = tostring(settings.sellWave), Font = Enum.Font.Code, TextSize = 13,
-    ClearTextOnFocus = false, BorderSizePixel = 0,
-}, pageAuto)
-corner(sellBox, 6)
-sellBox.FocusLost:Connect(function()
-    local n = math.floor(tonumber(sellBox.Text) or 0)
-    if n >= 2 then
-        settings.sellWave = n
-        saveSettings()
-        log("Target wave sell all: " .. n, COL.ok)
-    else
-        log("Wave tidak valid (minimal 2).", COL.bad)
-    end
-    sellBox.Text = tostring(settings.sellWave)
-end)
-local speedModeBtn = btn(pageAuto, "Hitung speed: Auto", 8, 256, 284, 28, C.gray, 12)
-local setAutoSkip = makeToggle("Auto Vote Skip", 8, 288, 284, function(v)
-    settings.autoSkip = v
-    saveSettings()
-    log("Auto Vote Skip: " .. (v and "ON" or "OFF"), COL.warn)
-end)
-speedModeBtn.MouseButton1Click:Connect(function()
-    if speedMode == "auto" then speedMode = 1
-    elseif speedMode == 1 then speedMode = 2
-    elseif speedMode == 2 then speedMode = 3
-    else speedMode = "auto" end
-    speedModeBtn.Text = "Hitung speed: " .. (speedMode == "auto" and "Auto" or ("x" .. speedMode))
-    log("Mode hitung speed: " .. tostring(speedMode))
-end)
+UI.select("macro")
 
 ----------------------------------------------------------------
 -- AUTO START LOOP (Teleport:FireServer("Play") dari lobby)
@@ -2141,6 +2396,7 @@ end)
 ----------------------------------------------------------------
 -- SELL ALL @WAVE: jual semua tower yang terlacak saat wave >= target
 ----------------------------------------------------------------
+do -- (dibungkus agar variabel local-nya tidak menumpuk)
 local function sellAllTowers()
     local rem = R.Action
     if not rem then
@@ -2192,15 +2448,27 @@ task.spawn(function()
     end
 end)
 
+end
+
 ----------------------------------------------------------------
 -- AUTO VOTE SKIP: SkipVote:InvokeServer("Vote", true)
 ----------------------------------------------------------------
+local AB = {}   -- Auto Ability + stop-skip (satu tabel agar hemat variabel local)
+
+function AB.skipStopSet()
+    local set = {}
+    for n in tostring(settings.skipStop or ""):gmatch("%d+") do set[tonumber(n)] = true end
+    return set
+end
+
 task.spawn(function()
     local lastWave, warned = nil, false
     while alive do
         if settings.autoSkip and not matchOver and not recording then
             local rem = R.Skip
-            if rem then
+            if rem and AB.skipStopSet()[state.wave] then
+                warned = false -- wave ini ada di daftar stop: tidak vote skip
+            elseif rem then
                 warned = false
                 task.spawn(function()
                     local ok, res = pcall(function() return rem:InvokeServer("Vote", true) end)
@@ -2217,6 +2485,153 @@ task.spawn(function()
             task.wait(CONFIG.SkipInterval + math.random() * 0.5)
         else
             task.wait(0.5)
+        end
+    end
+end)
+
+----------------------------------------------------------------
+-- AUTO ABILITY: TowerAction:InvokeServer("Ability", id)
+-- (id dari tower yang kamu place, aksi manual, dan folder tower di workspace)
+-- Dibungkus satu tabel (AB) supaya tidak menambah banyak variabel local (batas 200).
+----------------------------------------------------------------
+function AB.ready(inst)
+    local r = inst:GetAttribute("AbilityReady")
+    if r ~= nil then return r == true end
+    for _, k in ipairs({"AbilityCooldown", "AbilityCD", "AbilityTimer"}) do
+        local v = inst:GetAttribute(k)
+        if type(v) == "number" and v > 0 then return false end
+    end
+    return true
+end
+
+function AB.idOf(i)
+    for _, k in ipairs({"ID", "Id", "TowerId", "TowerID", "UID", "UniqueId"}) do
+        local a = i:GetAttribute(k)
+        if a ~= nil then return tonumber(a) end
+        local v = i:FindFirstChild(k)
+        if v and v:IsA("ValueBase") then return tonumber(v.Value) end
+    end
+    local suffix = i.Name:match("%.(%d+)$")   -- contoh nama: "Brutal.3"
+    if suffix then return tonumber(suffix) end
+    return tonumber(i.Name)
+end
+
+-- true = milik kita, false = milik pemain lain, nil = tidak ada info pemilik
+function AB.ownerIsMe(i)
+    for _, k in ipairs({"Owner", "OwnerId", "OwnerUserId", "UserId", "Player", "PlayerName", "OwnerName", "Placer"}) do
+        local a = i:GetAttribute(k)
+        if a == nil then
+            local v = i:FindFirstChild(k)
+            if v and v:IsA("ValueBase") then a = v.Value end
+        end
+        if a ~= nil then
+            return a == LocalPlayer or tostring(a) == tostring(LocalPlayer.UserId) or tostring(a) == LocalPlayer.Name
+        end
+    end
+    return nil
+end
+
+function AB.folder()
+    if AB.cached and AB.cached.Parent then return AB.cached end
+    if tick() - (AB.folderAt or -10) < 3 then return nil end
+    AB.folderAt = tick()
+    for _, nm in ipairs({"Towers", "ActiveTowers", "Tower"}) do
+        local f = workspace:FindFirstChild(nm, true)
+        if f and (f:IsA("Folder") or f:IsA("Model")) then AB.cached = f return f end
+    end
+    return nil
+end
+
+function AB.collect()
+    local ids, skip = {}, {}
+    for _, logical in ipairs(owned) do
+        local n = serverIndex(logical)
+        if n then ids[n] = true end
+    end
+    for id in pairs(knownIds) do ids[id] = true end
+    local f = AB.folder()
+    if f then
+        local function consider(c)
+            if AB.ownerIsMe(c) == false then return end
+            local id = AB.idOf(c)
+            if type(id) == "number" then
+                if AB.ready(c) then ids[id] = true else skip[id] = true end
+            end
+        end
+        for _, c in ipairs(f:GetChildren()) do
+            consider(c)
+            if c:IsA("Model") then
+                for _, d in ipairs(c:GetChildren()) do
+                    if d:IsA("Model") then consider(d) end
+                end
+            end
+        end
+    end
+    return ids, skip
+end
+
+function AB.judge(ok, res)
+    if not ok then return "fail" end
+    if res == nil then return "unknown" end
+    if res == false then return "fail" end
+    if type(res) == "string" then
+        local l = string.lower(res)
+        for _, w in ipairs(FAIL_WORDS) do
+            if string.find(l, w, 1, true) then return "fail" end
+        end
+    end
+    if type(res) == "table" and (res.Success == false or res.success == false or res.Error or res.error) then
+        return "fail"
+    end
+    return "ok"
+end
+
+-- Ability dinyalakan begitu cooldown habis: setelah berhasil, skrip mempelajari lama cooldown
+-- tiap tower, lalu mencoba lagi sedikit sebelum cooldown selesai (tiap 0.5 detik sampai berhasil).
+task.spawn(function()
+    while alive do
+        task.wait(math.clamp(tonumber(CONFIG.AbilityInterval) or 0.3, 0.2, 30))
+        if settings.autoAbility and inMatch and not matchOver and not recording then
+            local rem = R.Action
+            if rem then
+                local ids, skip = AB.collect()
+                for id in pairs(ids) do
+                    if not (alive and settings.autoAbility) then break end
+                    local now = tick()
+                    local st = abilityState[id]
+                    if not st then st = { next = 0, fails = 0, succ = 0 } abilityState[id] = st end
+                    if not skip[id] and now >= st.next then
+                        local ok, res = pcall(function() return rem:InvokeServer("Ability", id) end)
+                        dbg("ability", ok and res or "error")
+                        local j = AB.judge(ok, res)
+                        now = tick()
+                        if j == "ok" then
+                            if st.last then
+                                local gap = now - st.last
+                                if gap >= 2 then st.cd = st.cd and math.min(st.cd, gap) or gap end
+                            end
+                            st.last, st.fails, st.succ = now, 0, st.succ + 1
+                            st.next = now + (st.cd and math.max(st.cd - 0.5, 1) or 2)
+                            if now - (st.said or 0) > 10 then
+                                st.said = now
+                                say("Ability #" .. tostring(id), COL.play)
+                            end
+                        elseif j == "unknown" then
+                            st.next = now + (st.cd or 4)
+                        else
+                            st.fails = st.fails + 1
+                            if st.succ > 0 then
+                                st.next = now + 0.5                 -- masih cooldown: coba lagi sebentar lagi
+                            elseif st.fails >= 8 then
+                                st.next = now + CONFIG.AbilityNoneRetry   -- kemungkinan tower tanpa ability
+                            else
+                                st.next = now + 1
+                            end
+                        end
+                        task.wait(0.05)
+                    end
+                end
+            end
         end
     end
 end)
@@ -2258,19 +2673,8 @@ task.spawn(function()
     end
     saveSettings()
 
-    setAutoPlay(settings.autoPlay, true)
-    setAutoReplay(settings.autoReplay, true)
-    setAutoStart(settings.autoStart, true)
-    setSpeed2(settings.autoSpeed == 2, true)
-    setSpeed3(settings.autoSpeed == 3, true)
-    setAutoVote(settings.autoVote, true)
-    setAntiAfkToggle(settings.antiAfk, true)
+    UI.refreshAll()
     setAntiAfk(settings.antiAfk)
-    setAutoSummon(settings.autoSummon, true)
-    setAutoSkip(settings.autoSkip, true)
-    setSellAll(settings.sellAll, true)
-    sellBox.Text = tostring(settings.sellWave)
-    diffBtn.Text = "Diff: " .. tostring(settings.difficulty)
 
     if settings.selected then
         local d = readMacro(settings.selected)
