@@ -33,6 +33,7 @@ local CONFIG = {
         Match    = "DefeatAction",  -- Play Again: DefeatAction:InvokeServer("PlayAgain")
         Vote     = nil,  -- remote vote difficulty
         Summon   = nil,  -- remote summon
+        Crate    = "Crate",  -- Crate:InvokeServer("Open", namaCrate, jumlah)
     },
 
     -- "stable": nomor tower tetap (tower ke-2 selalu 2, walau tower 1 dijual)
@@ -117,6 +118,7 @@ local settings = {
     autoSkip = false, sellAll = false, sellWave = 101,
     autoAbility = false, followTime = true, skipStop = "",
     randomize = false, posJitter = 1, noSwap = "farm,market", walkToTower = false, walkNear = 12,
+    autoCrate = false, crateName = "WoodenCrate", crateAmount = 3, crateDelay = 1.5,
     deleted = {},
 }
 local DIFFS = {"Easy", "Medium", "Hard", "Insane", "Nightmare"}
@@ -127,15 +129,19 @@ local DIFFS = {"Easy", "Medium", "Hard", "Insane", "Nightmare"}
 local TweenService = game:GetService("TweenService")
 
 local Theme = {
-    Accent = Color3.fromRGB(209, 37, 109),
-    Bg     = Color3.fromRGB(13, 12, 15),
-    Row    = Color3.fromRGB(24, 22, 28),
-    Input  = Color3.fromRGB(16, 15, 19),
-    Btn    = Color3.fromRGB(38, 35, 45),
-    Outline = Color3.fromRGB(46, 40, 55),
-    Off    = Color3.fromRGB(52, 47, 62),
-    Text   = Color3.fromRGB(242, 240, 246),
-    Muted  = Color3.fromRGB(135, 130, 146),
+    Accent  = Color3.fromRGB(209, 37, 109),
+    Bg      = Color3.fromRGB(11, 11, 13),
+    Card    = Color3.fromRGB(19, 19, 22),
+    Tile    = Color3.fromRGB(28, 28, 32),
+    Input   = Color3.fromRGB(23, 23, 27),
+    Sel     = Color3.fromRGB(31, 31, 36),
+    Outline = Color3.fromRGB(40, 40, 47),
+    Line    = Color3.fromRGB(30, 30, 35),
+    Off     = Color3.fromRGB(58, 58, 68),
+    Text    = Color3.fromRGB(236, 236, 241),
+    Muted   = Color3.fromRGB(138, 138, 150),
+    Btn     = Color3.fromRGB(36, 36, 42),
+    Red     = Color3.fromRGB(176, 42, 62),
 }
 local COL = {
     ok   = Color3.fromRGB(120, 230, 160),
@@ -146,9 +152,12 @@ local COL = {
     wave = Color3.fromRGB(165, 164, 165),
 }
 
-local FONT
+-- Font: Gotham (bawaan Roblox, ringan). R = regular, M = medium, B = bold
+local F = {}
 pcall(function()
-    FONT = Font.new("rbxassetid://12187365364", Enum.FontWeight.SemiBold, Enum.FontStyle.Normal)
+    F.R = Font.fromEnum(Enum.Font.Gotham)
+    F.M = Font.fromEnum(Enum.Font.GothamMedium)
+    F.B = Font.fromEnum(Enum.Font.GothamBold)
 end)
 
 local function mk(class, props, parent)
@@ -156,8 +165,8 @@ local function mk(class, props, parent)
     for k, v in pairs(props) do o[k] = v end
     if o:IsA("GuiObject") then o.BorderSizePixel = 0 end
     if o:IsA("GuiButton") then o.AutoButtonColor = false end
-    if FONT and (o:IsA("TextLabel") or o:IsA("TextButton") or o:IsA("TextBox")) then
-        pcall(function() o.FontFace = FONT end)
+    if props.FontFace == nil and F.M and (o:IsA("TextLabel") or o:IsA("TextButton") or o:IsA("TextBox")) then
+        pcall(function() o.FontFace = F.M end)
     end
     if parent then o.Parent = parent end
     return o
@@ -172,6 +181,8 @@ end
 
 local info, console, recBtn, playBtn, nameBox, saveBtn, loadBtn, delBtn, listFrame
 local say, saveSettings   -- dideklarasikan lebih dulu, diisi di bawah
+local STAT = { place = 0, upgrade = 0, sell = 0, ability = 0, crate = 0 }   -- statistik sesi (tab Info)
+info = mk("TextLabel", {})   -- label cadangan (tidak ditampilkan); status ada di tab Info
 
 local gui = mk("ScreenGui", { Name = "ShikiHubUI", ResetOnSpawn = false, DisplayOrder = 999 })
 pcall(function() gui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling end)
@@ -187,8 +198,7 @@ do
     end
 end
 
--- Kerangka UI: window, sidebar (kiri), konten (kanan), log (bawah)
-local UI = { pages = {}, order = {}, setters = {}, refresh = {}, W = 460, H = 322 }
+local UI = { pages = {}, setters = {}, refresh = {}, live = {}, W = 520, H = 352 }
 
 function UI.drag(handle, target, onTap)
     local dragging, startIn, startPos, moved = false, nil, nil, false
@@ -215,11 +225,146 @@ function UI.drag(handle, target, onTap)
     end))
 end
 
+-- ---------- aset logo (PNG di-embed sebagai base64, ditulis ke file lalu dimuat lewat getcustomasset) ----------
+UI.LOCKUP = [==[
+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
+]==]
+
+function UI.b64(data)
+    local alpha = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
+    local map = {}
+    for i = 1, 64 do map[string.byte(alpha, i)] = i - 1 end
+    local out, bits, count = {}, 0, 0
+    for i = 1, #data do
+        local v = map[string.byte(data, i)]
+        if v then
+            bits = bits * 64 + v
+            count = count + 6
+            if count >= 8 then
+                count = count - 8
+                out[#out + 1] = string.char(math.floor(bits / 2 ^ count) % 256)
+                bits = bits % 2 ^ count
+            end
+        end
+    end
+    return table.concat(out)
+end
+
+-- mengembalikan asset id (rbxasset://...) atau nil jika executor tidak mendukung
+function UI.loadAsset(name, b64)
+    local gca = getcustomasset or getsynasset
+    if not (writefile and gca) then return nil end
+    local ok, res = pcall(function()
+        local path = "ShikiHub_" .. name .. "_v2.png"
+        if not (isfile and isfile(path)) then writefile(path, UI.b64(b64)) end
+        return gca(path)
+    end)
+    if ok and type(res) == "string" and res ~= "" then return res end
+    return nil
+end
+
+-- ---------- kerangka window ----------
 do
     local W, H = UI.W, UI.H
     local main = mk("Frame", {
         Name = "Main", AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromScale(0.5, 0.5),
-        Size = UDim2.fromOffset(W, H), BackgroundColor3 = Theme.Bg, BackgroundTransparency = 0.03,
+        Size = UDim2.fromOffset(W, H), BackgroundColor3 = Theme.Bg, BackgroundTransparency = 0.02,
     }, gui)
     corner(main, 10)
     stroke(main, Theme.Outline, 0.1)
@@ -228,42 +373,66 @@ do
     mk("UIScale", { Scale = math.max(0.5, math.min(1, (vp.X - 16) / W, (vp.Y - 16) / H)) }, main)
     UI.main = main
 
-    -- header
-    local header = mk("Frame", { Size = UDim2.new(1, 0, 0, 34), BackgroundTransparency = 1, Active = true }, main)
-    local logo = mk("TextLabel", {
-        Position = UDim2.fromOffset(10, 6), Size = UDim2.fromOffset(22, 22), BackgroundColor3 = Theme.Accent,
-        Text = "S", TextColor3 = Color3.new(1, 1, 1), TextSize = 14,
-    }, header)
-    corner(logo, 6)
+    -- header: logo | nama | game | versi ......... status  -  x
+    local header = mk("Frame", { Size = UDim2.new(1, 0, 0, 48), BackgroundTransparency = 1, Active = true }, main)
+    UI.lockup = UI.loadAsset("lockup", UI.LOCKUP)
+    if UI.lockup then
+        mk("ImageLabel", {
+            Position = UDim2.fromOffset(10, 4), Size = UDim2.fromOffset(51, 40), BackgroundTransparency = 1,
+            Image = UI.lockup, ScaleType = Enum.ScaleType.Fit,
+        }, header)
+    else
+        local logo = mk("TextLabel", {
+            Position = UDim2.fromOffset(12, 12), Size = UDim2.fromOffset(24, 24), BackgroundColor3 = Theme.Accent,
+            Text = "S", TextColor3 = Color3.new(1, 1, 1), TextSize = 14, FontFace = F.B,
+        }, header)
+        corner(logo, 7)
+    end
     mk("TextLabel", {
-        Position = UDim2.fromOffset(38, 0), Size = UDim2.fromOffset(86, 34), BackgroundTransparency = 1,
-        RichText = true, Text = 'shiki<font color="#' .. Theme.Accent:ToHex() .. '">hub</font>',
-        TextColor3 = Theme.Text, TextSize = 16, TextXAlignment = Enum.TextXAlignment.Left,
+        Position = UDim2.fromOffset(66, 0), Size = UDim2.fromOffset(70, 48), BackgroundTransparency = 1,
+        Text = "ShikiHub", TextColor3 = Theme.Text, TextSize = 14, FontFace = F.B,
+        TextXAlignment = Enum.TextXAlignment.Left,
     }, header)
-    local pill = mk("TextLabel", {
-        Position = UDim2.fromOffset(120, 6), Size = UDim2.fromOffset(92, 22), BackgroundColor3 = Theme.Row,
-        Text = "🎯  NBTD 2", TextColor3 = Theme.Text, TextSize = 12,
+    mk("Frame", { Position = UDim2.fromOffset(140, 16), Size = UDim2.fromOffset(1, 16), BackgroundColor3 = Theme.Outline }, header)
+    mk("TextLabel", {
+        Position = UDim2.fromOffset(150, 0), Size = UDim2.fromOffset(130, 48), BackgroundTransparency = 1,
+        Text = "Noob Tower Defense 2", TextColor3 = Theme.Muted, TextSize = 11,
+        TextXAlignment = Enum.TextXAlignment.Left, TextTruncate = Enum.TextTruncate.AtEnd,
     }, header)
-    corner(pill, 11)
-    stroke(pill)
+    local ver = mk("TextLabel", {
+        Position = UDim2.fromOffset(284, 15), Size = UDim2.fromOffset(38, 18), BackgroundTransparency = 1,
+        Text = "v1.0", TextColor3 = Theme.Muted, TextSize = 10,
+    }, header)
+    corner(ver, 6)
+    stroke(ver, Theme.Outline, 0.2)
+    UI.pill = mk("TextLabel", {
+        AnchorPoint = Vector2.new(1, 0.5), Position = UDim2.new(1, -74, 0.5, 0), Size = UDim2.fromOffset(92, 24),
+        BackgroundColor3 = Theme.Tile, Text = "🟡  Lobby", TextColor3 = Theme.Text, TextSize = 11,
+    }, header)
+    corner(UI.pill, 8)
     local minB = mk("TextButton", {
-        AnchorPoint = Vector2.new(1, 0.5), Position = UDim2.new(1, -38, 0.5, 0), Size = UDim2.fromOffset(28, 26),
-        BackgroundTransparency = 1, Text = "–", TextColor3 = Theme.Muted, TextSize = 18,
+        AnchorPoint = Vector2.new(1, 0.5), Position = UDim2.new(1, -38, 0.5, 0), Size = UDim2.fromOffset(26, 26),
+        BackgroundTransparency = 1, Text = "—", TextColor3 = Theme.Muted, TextSize = 13,
     }, header)
     local closeB = mk("TextButton", {
-        AnchorPoint = Vector2.new(1, 0.5), Position = UDim2.new(1, -8, 0.5, 0), Size = UDim2.fromOffset(28, 26),
-        BackgroundTransparency = 1, Text = "X", TextColor3 = Theme.Muted, TextSize = 14,
+        AnchorPoint = Vector2.new(1, 0.5), Position = UDim2.new(1, -10, 0.5, 0), Size = UDim2.fromOffset(26, 26),
+        BackgroundTransparency = 1, Text = "✕", TextColor3 = Theme.Muted, TextSize = 13,
     }, header)
-    mk("Frame", { Position = UDim2.fromOffset(8, 34), Size = UDim2.new(1, -16, 0, 1),
-        BackgroundColor3 = Theme.Accent, BackgroundTransparency = 0.7 }, main)
+    mk("Frame", { Position = UDim2.fromOffset(0, 48), Size = UDim2.new(1, 0, 0, 1), BackgroundColor3 = Theme.Line }, main)
     UI.drag(header, main)
 
-    -- tombol mini (saat window disembunyikan)
     local mini = mk("TextButton", {
-        Position = UDim2.fromOffset(12, 70), Size = UDim2.fromOffset(40, 40), BackgroundColor3 = Theme.Accent,
-        Text = "S", TextColor3 = Color3.new(1, 1, 1), TextSize = 18, Visible = false,
+        Position = UDim2.fromOffset(12, 70), Size = UDim2.fromOffset(52, 52), BackgroundColor3 = Theme.Bg,
+        Text = UI.lockup and "" or "S", TextColor3 = Color3.new(1, 1, 1), TextSize = 18, FontFace = F.B, Visible = false,
     }, gui)
     corner(mini, 12)
+    stroke(mini, Theme.Accent, 0.3)
+    if UI.lockup then
+        mk("ImageLabel", {
+            AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromScale(0.5, 0.5), Size = UDim2.fromOffset(44, 44),
+            BackgroundTransparency = 1, Image = UI.lockup, ScaleType = Enum.ScaleType.Fit,
+        }, mini)
+    end
     local function showWin() main.Visible, mini.Visible = true, false end
     UI.drag(mini, mini, showWin)
     minB.MouseButton1Click:Connect(function() main.Visible, mini.Visible = false, true end)
@@ -273,48 +442,65 @@ do
             armed = tick()
             closeB.Text = "?"
             closeB.TextColor3 = COL.bad
-            task.delay(3, function() closeB.Text = "X" closeB.TextColor3 = Theme.Muted end)
+            task.delay(3, function() closeB.Text = "✕" closeB.TextColor3 = Theme.Muted end)
             return
         end
         if env.__ShikiHubCleanup then env.__ShikiHubCleanup() end
     end)
 
-    -- sidebar
-    local side = mk("Frame", { Position = UDim2.fromOffset(8, 40), Size = UDim2.fromOffset(120, 212), BackgroundTransparency = 1 }, main)
+    -- sidebar: cari, menu, kartu pengguna
+    local side = mk("Frame", { Position = UDim2.fromOffset(8, 56), Size = UDim2.fromOffset(124, 288), BackgroundTransparency = 1 }, main)
     UI.search = mk("TextBox", {
-        Size = UDim2.new(1, 0, 0, 26), BackgroundColor3 = Theme.Input, Text = "", PlaceholderText = "🔍  Cari",
+        Size = UDim2.new(1, 0, 0, 28), BackgroundColor3 = Theme.Input, Text = "", PlaceholderText = "🔍  Cari",
         PlaceholderColor3 = Theme.Muted, TextColor3 = Theme.Text, TextSize = 12, ClearTextOnFocus = false,
         TextXAlignment = Enum.TextXAlignment.Left,
     }, side)
-    corner(UI.search, 6)
+    corner(UI.search, 8)
     stroke(UI.search)
-    mk("UIPadding", { PaddingLeft = UDim.new(0, 8) }, UI.search)
-    UI.menu = mk("Frame", { Position = UDim2.fromOffset(0, 32), Size = UDim2.new(1, 0, 0, 130), BackgroundTransparency = 1 }, side)
+    mk("UIPadding", { PaddingLeft = UDim.new(0, 10) }, UI.search)
+    UI.menu = mk("Frame", { Position = UDim2.fromOffset(0, 34), Size = UDim2.new(1, 0, 0, 206), BackgroundTransparency = 1 }, side)
     mk("UIListLayout", { Padding = UDim.new(0, 3), SortOrder = Enum.SortOrder.LayoutOrder }, UI.menu)
-    info = mk("TextLabel", {
-        Position = UDim2.new(0, 2, 1, -40), Size = UDim2.new(1, -2, 0, 40), BackgroundTransparency = 1,
-        TextWrapped = true, TextXAlignment = Enum.TextXAlignment.Left, TextYAlignment = Enum.TextYAlignment.Bottom,
-        TextColor3 = Theme.Muted, TextSize = 11, Text = "Wave - | $- | x1",
-    }, side)
 
-    -- konten (kanan)
+    local card = mk("Frame", {
+        Position = UDim2.new(0, 0, 1, -46), Size = UDim2.new(1, 0, 0, 46), BackgroundColor3 = Theme.Input,
+    }, side)
+    corner(card, 10)
+    stroke(card)
+    local av = mk("ImageLabel", {
+        Position = UDim2.fromOffset(8, 8), Size = UDim2.fromOffset(30, 30), BackgroundColor3 = Theme.Tile,
+        Image = "rbxthumb://type=AvatarHeadShot&id=" .. tostring(LocalPlayer.UserId) .. "&w=60&h=60",
+    }, card)
+    corner(av, 15)
+    local dot = mk("Frame", {
+        Position = UDim2.fromOffset(29, 29), Size = UDim2.fromOffset(10, 10), BackgroundColor3 = COL.ok,
+    }, card)
+    corner(dot, 5)
+    stroke(dot, Theme.Input, 0)
+    local nm = LocalPlayer.Name
+    local masked = (#nm > 3) and (nm:sub(1, 3) .. string.rep("·", math.min(6, #nm - 3))) or nm
+    mk("TextLabel", {
+        Position = UDim2.fromOffset(46, 7), Size = UDim2.new(1, -50, 0, 16), BackgroundTransparency = 1,
+        Text = masked, TextColor3 = Theme.Text, TextSize = 11, FontFace = F.B,
+        TextXAlignment = Enum.TextXAlignment.Left, TextTruncate = Enum.TextTruncate.AtEnd,
+    }, card)
+    mk("TextLabel", {
+        Position = UDim2.fromOffset(46, 23), Size = UDim2.new(1, -50, 0, 14), BackgroundTransparency = 1,
+        Text = "ShikiHub · Delta", TextColor3 = Theme.Muted, TextSize = 9,
+        TextXAlignment = Enum.TextXAlignment.Left,
+    }, card)
+
     UI.content = mk("Frame", {
-        Position = UDim2.fromOffset(134, 40), Size = UDim2.fromOffset(W - 142, 212),
+        Position = UDim2.fromOffset(140, 56), Size = UDim2.fromOffset(W - 148, 288),
         BackgroundTransparency = 1, ClipsDescendants = true,
     }, main)
 
-    -- log (bawah)
-    console = mk("ScrollingFrame", {
-        Position = UDim2.fromOffset(8, 256), Size = UDim2.fromOffset(W - 16, 60), BackgroundColor3 = Theme.Row,
-        ScrollBarThickness = 2, ScrollBarImageColor3 = Theme.Accent,
-        CanvasSize = UDim2.new(), AutomaticCanvasSize = Enum.AutomaticSize.Y,
-    }, main)
-    corner(console, 6)
-    stroke(console)
-    mk("UIPadding", { PaddingLeft = UDim.new(0, 8), PaddingTop = UDim.new(0, 3) }, console)
-    mk("UIListLayout", { SortOrder = Enum.SortOrder.LayoutOrder, Padding = UDim.new(0, 1) }, console)
+    UI.live[#UI.live + 1] = function()
+        UI.pill.Text = inMatch and "🟢  Match" or "🟡  Lobby"
+        dot.BackgroundColor3 = inMatch and COL.ok or COL.warn
+    end
 end
 
+-- ---------- pencarian & navigasi ----------
 function UI.applySearch()
     local q = string.lower(UI.search.Text or "")
     local P = UI.pages[UI.current]
@@ -330,32 +516,37 @@ function UI.select(name)
         local on = (n == name)
         P.frame.Visible = on
         P.bar.Visible = on
-        P.item.BackgroundTransparency = on and 0.82 or 1
-        P.item.TextColor3 = on and Theme.Text or Theme.Muted
+        P.item.BackgroundTransparency = on and 0 or 1
+        P.label.TextColor3 = on and Theme.Text or Theme.Muted
     end
     UI.applySearch()
 end
 UI.search:GetPropertyChangedSignal("Text"):Connect(UI.applySearch)
 
-function UI.page(name, label)
+function UI.page(name, icon, label, order)
     local P = { rows = {}, n = 0 }
     P.frame = mk("ScrollingFrame", {
         Size = UDim2.fromScale(1, 1), BackgroundTransparency = 1, ScrollBarThickness = 2,
         ScrollBarImageColor3 = Theme.Accent, CanvasSize = UDim2.new(),
         AutomaticCanvasSize = Enum.AutomaticSize.Y, Visible = false,
     }, UI.content)
-    mk("UIListLayout", { Padding = UDim.new(0, 5), SortOrder = Enum.SortOrder.LayoutOrder }, P.frame)
-    mk("UIPadding", { PaddingRight = UDim.new(0, 5) }, P.frame)
-    UI.order[#UI.order + 1] = name
+    mk("UIListLayout", { Padding = UDim.new(0, 8), SortOrder = Enum.SortOrder.LayoutOrder }, P.frame)
+    mk("UIPadding", { PaddingRight = UDim.new(0, 6), PaddingBottom = UDim.new(0, 8) }, P.frame)
     P.item = mk("TextButton", {
-        LayoutOrder = #UI.order, Size = UDim2.new(1, 0, 0, 26), BackgroundColor3 = Theme.Accent,
-        BackgroundTransparency = 1, Text = label, TextColor3 = Theme.Muted, TextSize = 13,
-        TextXAlignment = Enum.TextXAlignment.Left,
+        LayoutOrder = order or 99, Size = UDim2.new(1, 0, 0, 31), BackgroundColor3 = Theme.Sel,
+        BackgroundTransparency = 1, Text = "",
     }, UI.menu)
-    corner(P.item, 6)
-    mk("UIPadding", { PaddingLeft = UDim.new(0, 12) }, P.item)
+    corner(P.item, 8)
+    mk("TextLabel", {
+        Position = UDim2.fromOffset(10, 0), Size = UDim2.fromOffset(22, 31), BackgroundTransparency = 1,
+        Text = icon, TextSize = 15,
+    }, P.item)
+    P.label = mk("TextLabel", {
+        Position = UDim2.fromOffset(36, 0), Size = UDim2.new(1, -40, 1, 0), BackgroundTransparency = 1,
+        Text = label, TextColor3 = Theme.Muted, TextSize = 12, TextXAlignment = Enum.TextXAlignment.Left,
+    }, P.item)
     P.bar = mk("Frame", {
-        Size = UDim2.fromOffset(3, 14), Position = UDim2.new(0, -9, 0.5, -7),
+        Size = UDim2.fromOffset(3, 16), Position = UDim2.new(0, -7, 0.5, -8),
         BackgroundColor3 = Theme.Accent, Visible = false,
     }, P.item)
     corner(P.bar, 2)
@@ -364,69 +555,117 @@ function UI.page(name, label)
     return P
 end
 
+-- ---------- komponen ----------
 function UI.title(P, text)
     P.n = P.n + 1
     mk("TextLabel", {
-        LayoutOrder = P.n, Size = UDim2.new(1, 0, 0, 24), BackgroundTransparency = 1, Text = text,
-        TextColor3 = Theme.Text, TextSize = 18, TextXAlignment = Enum.TextXAlignment.Left,
+        LayoutOrder = P.n, Size = UDim2.new(1, 0, 0, 22), BackgroundTransparency = 1, Text = text,
+        TextColor3 = Theme.Text, TextSize = 16, FontFace = F.R, TextXAlignment = Enum.TextXAlignment.Left,
     }, P.frame)
 end
 
-function UI.row(P, title, desc, rightW)
+-- section yang bisa dilipat (ikon, judul, garis) berisi kartu gelap
+function UI.section(P, icon, title, open)
     P.n = P.n + 1
-    local row = mk("Frame", {
-        LayoutOrder = P.n, Size = UDim2.new(1, 0, 0, desc and 44 or 34), BackgroundColor3 = Theme.Row,
+    local wrap = mk("Frame", {
+        LayoutOrder = P.n, Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y,
+        BackgroundTransparency = 1,
     }, P.frame)
-    corner(row, 6)
+    mk("UIListLayout", { Padding = UDim.new(0, 6), SortOrder = Enum.SortOrder.LayoutOrder }, wrap)
+    local head = mk("TextButton", { LayoutOrder = 1, Size = UDim2.new(1, 0, 0, 22), BackgroundTransparency = 1, Text = "" }, wrap)
+    mk("UIListLayout", {
+        FillDirection = Enum.FillDirection.Horizontal, Padding = UDim.new(0, 6),
+        VerticalAlignment = Enum.VerticalAlignment.Center, SortOrder = Enum.SortOrder.LayoutOrder,
+    }, head)
+    local chev = mk("TextLabel", {
+        LayoutOrder = 1, Size = UDim2.fromOffset(12, 22), BackgroundTransparency = 1,
+        Text = open and "▾" or "▸", TextColor3 = Theme.Muted, TextSize = 11,
+    }, head)
+    mk("TextLabel", { LayoutOrder = 2, Size = UDim2.fromOffset(18, 22), BackgroundTransparency = 1, Text = icon, TextSize = 14 }, head)
+    mk("TextLabel", {
+        LayoutOrder = 3, Size = UDim2.new(0, 0, 0, 22), AutomaticSize = Enum.AutomaticSize.X, BackgroundTransparency = 1,
+        Text = title, TextColor3 = Theme.Text, TextSize = 12, FontFace = F.B,
+    }, head)
+    local line = mk("Frame", { LayoutOrder = 4, Size = UDim2.new(0, 40, 0, 1), BackgroundColor3 = Theme.Line }, head)
+    pcall(function() mk("UIFlexItem", { FlexMode = Enum.UIFlexMode.Fill }, line) end)
+    local card = mk("Frame", {
+        LayoutOrder = 2, Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y,
+        BackgroundColor3 = Theme.Card, Visible = open and true or false,
+    }, wrap)
+    corner(card, 10)
+    mk("UIPadding", {
+        PaddingLeft = UDim.new(0, 8), PaddingRight = UDim.new(0, 8),
+        PaddingTop = UDim.new(0, 8), PaddingBottom = UDim.new(0, 8),
+    }, card)
+    mk("UIListLayout", { Padding = UDim.new(0, 6), SortOrder = Enum.SortOrder.LayoutOrder }, card)
+    head.MouseButton1Click:Connect(function()
+        card.Visible = not card.Visible
+        chev.Text = card.Visible and "▾" or "▸"
+    end)
+    return { frame = card, rows = P.rows, n = 0 }
+end
+
+function UI.sub(S, text)
+    S.n = S.n + 1
+    mk("TextLabel", {
+        LayoutOrder = S.n, Size = UDim2.new(1, 0, 0, 18), BackgroundTransparency = 1, Text = text,
+        TextColor3 = Theme.Text, TextSize = 12, FontFace = F.B, TextXAlignment = Enum.TextXAlignment.Left,
+    }, S.frame)
+end
+
+function UI.row(S, title, desc, rightW)
+    S.n = S.n + 1
+    local row = mk("Frame", {
+        LayoutOrder = S.n, Size = UDim2.new(1, 0, 0, desc and 44 or 34), BackgroundColor3 = Theme.Tile,
+    }, S.frame)
+    corner(row, 8)
     local tw = -(rightW or 56) - 18
     mk("TextLabel", {
         Position = UDim2.fromOffset(10, desc and 5 or 0), Size = UDim2.new(1, tw, 0, desc and 18 or 34),
-        BackgroundTransparency = 1, Text = title, TextColor3 = Theme.Text, TextSize = 13,
+        BackgroundTransparency = 1, Text = title, TextColor3 = Theme.Text, TextSize = 12,
         TextXAlignment = Enum.TextXAlignment.Left, TextTruncate = Enum.TextTruncate.AtEnd,
     }, row)
     if desc then
         mk("TextLabel", {
             Position = UDim2.fromOffset(10, 23), Size = UDim2.new(1, tw, 0, 15), BackgroundTransparency = 1,
-            Text = desc, TextColor3 = Theme.Muted, TextSize = 11, TextXAlignment = Enum.TextXAlignment.Left,
-            TextTruncate = Enum.TextTruncate.AtEnd,
+            Text = desc, TextColor3 = Theme.Muted, TextSize = 10, FontFace = F.R,
+            TextXAlignment = Enum.TextXAlignment.Left, TextTruncate = Enum.TextTruncate.AtEnd,
         }, row)
     end
-    P.rows[#P.rows + 1] = { frame = row, key = string.lower(title .. " " .. (desc or "")) }
+    S.rows[#S.rows + 1] = { frame = row, key = string.lower(title .. " " .. (desc or "")) }
     return row
 end
 
--- baris tombol (1 atau lebih tombol sejajar)
-function UI.buttons(P, defs)
-    P.n = P.n + 1
-    local holder = mk("Frame", { LayoutOrder = P.n, Size = UDim2.new(1, 0, 0, 32), BackgroundTransparency = 1 }, P.frame)
-    mk("UIListLayout", { FillDirection = Enum.FillDirection.Horizontal, Padding = UDim.new(0, 5) }, holder)
+function UI.buttons(S, defs)
+    S.n = S.n + 1
+    local holder = mk("Frame", { LayoutOrder = S.n, Size = UDim2.new(1, 0, 0, 32), BackgroundTransparency = 1 }, S.frame)
+    mk("UIListLayout", { FillDirection = Enum.FillDirection.Horizontal, Padding = UDim.new(0, 6) }, holder)
     local n, out, key = #defs, {}, ""
     for i, d in ipairs(defs) do
         local b = mk("TextButton", {
-            Size = UDim2.new(1 / n, -math.floor(5 * (n - 1) / n), 1, 0), BackgroundColor3 = d.color or Theme.Btn,
-            Text = d.text, TextColor3 = Theme.Text, TextSize = 13,
+            Size = UDim2.new(1 / n, -math.floor(6 * (n - 1) / n), 1, 0), BackgroundColor3 = d.color or Theme.Btn,
+            Text = d.text, TextColor3 = Theme.Text, TextSize = 12,
         }, holder)
-        corner(b, 6)
+        corner(b, 8)
         if d.cb then b.MouseButton1Click:Connect(d.cb) end
         out[i] = b
         key = key .. " " .. string.lower(d.text)
     end
-    P.rows[#P.rows + 1] = { frame = holder, key = key }
+    S.rows[#S.rows + 1] = { frame = holder, key = key }
     return out
 end
 
--- toggle (pill) terikat ke settings[key]
-function UI.toggle(P, title, desc, key, cb)
-    local row = UI.row(P, title, desc, 44)
+function UI.toggle(S, title, desc, key, cb)
+    local row = UI.row(S, title, desc, 44)
     local pill = mk("Frame", {
         AnchorPoint = Vector2.new(1, 0.5), Position = UDim2.new(1, -10, 0.5, 0),
-        Size = UDim2.fromOffset(40, 20), BackgroundColor3 = Theme.Off,
+        Size = UDim2.fromOffset(38, 20), BackgroundColor3 = Theme.Off,
     }, row)
     corner(pill, 10)
     local knob = mk("Frame", { Position = UDim2.fromOffset(3, 3), Size = UDim2.fromOffset(14, 14), BackgroundColor3 = Color3.new(1, 1, 1) }, pill)
     corner(knob, 7)
     local function set(v, silent)
-        local goal = v and UDim2.fromOffset(23, 3) or UDim2.fromOffset(3, 3)
+        local goal = v and UDim2.fromOffset(21, 3) or UDim2.fromOffset(3, 3)
         pill.BackgroundColor3 = v and Theme.Accent or Theme.Off
         if silent then
             knob.Position = goal
@@ -453,16 +692,15 @@ function UI.toggle(P, title, desc, key, cb)
     return set
 end
 
--- kotak isian di kanan baris: kind = "num" | "int" | "text"
-function UI.input(P, title, desc, key, kind, lo, hi, ph)
+function UI.input(S, title, desc, key, kind, lo, hi, ph)
     local w = (kind == "text") and 112 or 64
-    local row = UI.row(P, title, desc, w)
+    local row = UI.row(S, title, desc, w)
     local box = mk("TextBox", {
         AnchorPoint = Vector2.new(1, 0.5), Position = UDim2.new(1, -10, 0.5, 0), Size = UDim2.fromOffset(w, 24),
         BackgroundColor3 = Theme.Input, Text = tostring(settings[key] or ""), PlaceholderText = ph or "",
-        PlaceholderColor3 = Theme.Muted, TextColor3 = Theme.Text, TextSize = 12, ClearTextOnFocus = false,
+        PlaceholderColor3 = Theme.Muted, TextColor3 = Theme.Text, TextSize = 11, ClearTextOnFocus = false,
     }, row)
-    corner(box, 6)
+    corner(box, 7)
     stroke(box, Theme.Accent, 0.55)
     box.FocusLost:Connect(function()
         local v
@@ -483,14 +721,13 @@ function UI.input(P, title, desc, key, kind, lo, hi, ph)
     return box
 end
 
--- baris pilihan (ketuk untuk ganti ke opsi berikutnya)
-function UI.cycle(P, title, desc, opts, get, set, fmt)
-    local row = UI.row(P, title, desc, 70)
+function UI.cycle(S, title, desc, opts, get, set, fmt)
+    local row = UI.row(S, title, desc, 70)
     local val = mk("TextLabel", {
         AnchorPoint = Vector2.new(1, 0.5), Position = UDim2.new(1, -10, 0.5, 0), Size = UDim2.fromOffset(64, 22),
-        BackgroundColor3 = Theme.Input, TextColor3 = Theme.Accent, TextSize = 12, Text = "",
+        BackgroundColor3 = Theme.Input, TextColor3 = Theme.Accent, TextSize = 11, Text = "",
     }, row)
-    corner(val, 6)
+    corner(val, 7)
     stroke(val, Theme.Accent, 0.6)
     local function show()
         local v = get()
@@ -507,17 +744,94 @@ function UI.cycle(P, title, desc, opts, get, set, fmt)
     show()
 end
 
+-- kotak statistik 2 kolom: ikon emoji + label kecil + nilai tebal (nilai diperbarui otomatis)
+function UI.stats(S, defs)
+    S.n = S.n + 1
+    local grid = mk("Frame", {
+        LayoutOrder = S.n, Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y, BackgroundTransparency = 1,
+    }, S.frame)
+    mk("UIGridLayout", {
+        CellSize = UDim2.new(0.5, -4, 0, 42), CellPadding = UDim2.fromOffset(8, 6), SortOrder = Enum.SortOrder.LayoutOrder,
+    }, grid)
+    for i, d in ipairs(defs) do
+        local t = mk("Frame", { LayoutOrder = i, BackgroundColor3 = Theme.Tile }, grid)
+        corner(t, 8)
+        mk("TextLabel", { Position = UDim2.fromOffset(8, 0), Size = UDim2.fromOffset(26, 42), BackgroundTransparency = 1, Text = d.icon, TextSize = 18 }, t)
+        mk("TextLabel", {
+            Position = UDim2.fromOffset(38, 6), Size = UDim2.new(1, -44, 0, 12), BackgroundTransparency = 1,
+            Text = d.label, TextColor3 = Theme.Muted, TextSize = 9, FontFace = F.R, TextXAlignment = Enum.TextXAlignment.Left,
+        }, t)
+        local v = mk("TextLabel", {
+            Position = UDim2.fromOffset(38, 19), Size = UDim2.new(1, -44, 0, 18), BackgroundTransparency = 1,
+            Text = "-", TextColor3 = Theme.Text, TextSize = 13, FontFace = F.B, TextXAlignment = Enum.TextXAlignment.Left,
+            TextTruncate = Enum.TextTruncate.AtEnd,
+        }, t)
+        UI.live[#UI.live + 1] = function() v.Text = tostring(d.get()) end
+    end
+end
+
+function UI.about(S)
+    S.n = S.n + 1
+    local box = mk("Frame", { LayoutOrder = S.n, Size = UDim2.new(1, 0, 0, 160), BackgroundColor3 = Theme.Card }, S.frame)
+    corner(box, 10)
+    stroke(box, Theme.Outline, 0.5)
+    if UI.lockup then
+        mk("ImageLabel", {
+            AnchorPoint = Vector2.new(0.5, 0), Position = UDim2.new(0.5, 0, 0, 8), Size = UDim2.fromOffset(160, 125),
+            BackgroundTransparency = 1, Image = UI.lockup, ScaleType = Enum.ScaleType.Fit,
+        }, box)
+    else
+        mk("TextLabel", {
+            Position = UDim2.fromOffset(0, 30), Size = UDim2.new(1, 0, 0, 60), BackgroundTransparency = 1,
+            Text = "SHIKI TEAM\nRoad To Famous", TextColor3 = Theme.Text, TextSize = 16, FontFace = F.B,
+        }, box)
+    end
+    mk("TextLabel", {
+        AnchorPoint = Vector2.new(0.5, 1), Position = UDim2.new(0.5, 0, 1, -6), Size = UDim2.new(1, -16, 0, 14),
+        BackgroundTransparency = 1, Text = "ShikiHub v1.0 · Noob Tower Defense 2", TextColor3 = Theme.Muted,
+        TextSize = 10, FontFace = F.R,
+    }, box)
+end
+
+function UI.recent(S, count)
+    S.n = S.n + 1
+    local box = mk("Frame", { LayoutOrder = S.n, Size = UDim2.new(1, 0, 0, count * 16 + 10), BackgroundColor3 = Theme.Tile }, S.frame)
+    corner(box, 8)
+    UI.recentLabels = {}
+    for i = 1, count do
+        UI.recentLabels[i] = mk("TextLabel", {
+            Position = UDim2.fromOffset(10, 5 + (i - 1) * 16), Size = UDim2.new(1, -20, 0, 16), BackgroundTransparency = 1,
+            Text = "", TextColor3 = Theme.Muted, TextSize = 10, FontFace = F.R,
+            TextXAlignment = Enum.TextXAlignment.Left, TextTruncate = Enum.TextTruncate.AtEnd,
+        }, box)
+    end
+end
+
+function UI.pushRecent(text, color)
+    local L = UI.recentLabels
+    if not L then return end
+    for i = 1, #L - 1 do
+        L[i].Text = L[i + 1].Text
+        L[i].TextColor3 = L[i + 1].TextColor3
+    end
+    L[#L].Text = text
+    L[#L].TextColor3 = color or Theme.Text
+end
+
 function UI.refreshAll()
     for _, f in ipairs(UI.refresh) do pcall(f) end
 end
 
+-- ---------- log ----------
 local lineOrder = 0
 local function renderLine(text, color)
+    UI.pushRecent(text, color)
+    if not console then return end
     lineOrder = lineOrder + 1
     mk("TextLabel", {
         LayoutOrder = lineOrder, Size = UDim2.new(1, -10, 0, 0), AutomaticSize = Enum.AutomaticSize.Y,
         BackgroundTransparency = 1, TextWrapped = true, TextXAlignment = Enum.TextXAlignment.Left,
-        TextYAlignment = Enum.TextYAlignment.Top, TextSize = 12,
+        TextYAlignment = Enum.TextYAlignment.Top, TextSize = 11, FontFace = F.R,
         TextColor3 = color or Theme.Text, Text = text,
     }, console)
     local labels = {}
@@ -548,7 +862,6 @@ end)
 
 local function fmtCash(c) return c and tostring(math.floor(c)) or "?" end
 
--- Log lengkap disimpan ke file (untuk diagnosis); layar hanya menampilkan baris simpel (say)
 local logBuf, logDirty = {}, false
 local function flushLog()
     if writefile then
@@ -565,10 +878,16 @@ local function log(msg, color, ui)
     if #logBuf > 120 then table.remove(logBuf, 1) end
     logDirty = true
 end
--- Baris simpel di layar (Place / Sell / Upgrade / Wave, dst)
-function say(text, color) log(text, color, true) end
+-- Baris simpel di layar + hitung statistik sesi
+function say(text, color)
+    log(text, color, true)
+    local t = tostring(text)
+    if string.find(t, "^Place ") then STAT.place = STAT.place + 1
+    elseif string.find(t, "^Upgrade #") then STAT.upgrade = STAT.upgrade + 1
+    elseif string.find(t, "^Sell #") then STAT.sell = STAT.sell + 1
+    elseif string.find(t, "^Ability #") then STAT.ability = STAT.ability + 1 end
+end
 
--- Baca log sesi sebelumnya SEKARANG (sebelum tertimpa)
 local prevLog
 if isfile and readfile then
     pcall(function()
@@ -576,41 +895,44 @@ if isfile and readfile then
     end)
 end
 
--- Halaman Macro
+-- ---------- halaman Macro ----------
 do
-    local P = UI.page("macro", "🎮  Macro")
+    local P = UI.page("macro", "🎮", "Macro", 2)
     UI.title(P, "Macro")
-    local b = UI.buttons(P, {
-        { text = "● Record", color = Color3.fromRGB(176, 42, 62) },
+    local S = UI.section(P, "🎬", "Rekaman", true)
+    local b = UI.buttons(S, {
+        { text = "● Record", color = Theme.Red },
         { text = "▶ Play", color = Theme.Accent },
     })
     recBtn, playBtn = b[1], b[2]
-    P.n = P.n + 1
+    S.n = S.n + 1
     nameBox = mk("TextBox", {
-        LayoutOrder = P.n, Size = UDim2.new(1, 0, 0, 30), BackgroundColor3 = Theme.Input, Text = "",
+        LayoutOrder = S.n, Size = UDim2.new(1, 0, 0, 30), BackgroundColor3 = Theme.Input, Text = "",
         PlaceholderText = "nama makro", PlaceholderColor3 = Theme.Muted, TextColor3 = Theme.Text,
-        TextSize = 13, ClearTextOnFocus = false,
-    }, P.frame)
-    corner(nameBox, 6)
+        TextSize = 12, ClearTextOnFocus = false,
+    }, S.frame)
+    corner(nameBox, 8)
     stroke(nameBox)
-    local b2 = UI.buttons(P, {
-        { text = "💾 Save" }, { text = "📂 Load" }, { text = "🗑 Hapus", color = Color3.fromRGB(176, 42, 62) },
+    local b2 = UI.buttons(S, {
+        { text = "💾 Save" }, { text = "📂 Load" }, { text = "🗑 Hapus", color = Theme.Red },
     })
     saveBtn, loadBtn, delBtn = b2[1], b2[2], b2[3]
-    P.n = P.n + 1
+    S.n = S.n + 1
     listFrame = mk("ScrollingFrame", {
-        LayoutOrder = P.n, Size = UDim2.new(1, 0, 0, 62), BackgroundColor3 = Theme.Input,
+        LayoutOrder = S.n, Size = UDim2.new(1, 0, 0, 64), BackgroundColor3 = Theme.Input,
         ScrollBarThickness = 2, ScrollBarImageColor3 = Theme.Accent, CanvasSize = UDim2.new(),
         AutomaticCanvasSize = Enum.AutomaticSize.Y,
-    }, P.frame)
-    corner(listFrame, 6)
+    }, S.frame)
+    corner(listFrame, 8)
     stroke(listFrame)
     mk("UIListLayout", { SortOrder = Enum.SortOrder.LayoutOrder, Padding = UDim.new(0, 2) }, listFrame)
     mk("UIPadding", { PaddingLeft = UDim.new(0, 4), PaddingRight = UDim.new(0, 4), PaddingTop = UDim.new(0, 3) }, listFrame)
-    UI.toggle(P, "Auto Play makro", "Mulai otomatis saat match dimulai", "autoPlay")
-    UI.toggle(P, "Ikuti waktu record", "OFF = hanya menunggu wave dan cash", "followTime")
-    UI.toggle(P, "Jalan ke tower", "Mendekati tower sebelum place/upgrade/sell", "walkToTower")
-    UI.input(P, "Jarak berhenti", "stud dari tower (3 - 100)", "walkNear", "num", 3, 100, "12")
+
+    local S2 = UI.section(P, "⚙️", "Pengaturan", true)
+    UI.toggle(S2, "Auto Play makro", "Mulai otomatis saat match dimulai", "autoPlay")
+    UI.toggle(S2, "Ikuti waktu record", "OFF = hanya menunggu wave dan cash", "followTime")
+    UI.toggle(S2, "Jalan ke tower", "Mendekati tower sebelum place/upgrade/sell", "walkToTower")
+    UI.input(S2, "Jarak berhenti", "stud dari tower (3 - 100)", "walkNear", "num", 3, 100, "12")
 end
 
 local function refreshButtons()
@@ -2275,23 +2597,56 @@ delBtn.MouseButton1Click:Connect(function()
 end)
 
 ----------------------------------------------------------------
--- HALAMAN: ACAK, AUTO, CONFIG
+-- HALAMAN: INFO, ACAK, AUTO, CONFIG, LOG
 ----------------------------------------------------------------
 do
-    local P = UI.page("acak", "🎲  Acak")
-    UI.title(P, "Acak")
-    UI.toggle(P, "Acak posisi tower", "Turret saling tukar posisi, urutan step tetap", "randomize")
-    UI.input(P, "Geser unit farm", "stud maks (0 - 5)", "posJitter", "num", 0, 5, "1")
-    UI.input(P, "Unit farm", "tanpa tukar: nama, #step, slotN", "noSwap", "text", nil, nil, "farm,market")
+    local P = UI.page("info", "ℹ️", "Info", 1)
+    UI.title(P, "Info")
+    UI.about(P)
+    local S = UI.section(P, "📊", "Status", true)
+    UI.sub(S, "Match")
+    UI.stats(S, {
+        { icon = "🌊", label = "Wave", get = function() return inMatch and tostring(state.wave) or "-" end },
+        { icon = "💰", label = "Cash", get = function() return inMatch and ("$" .. fmtCash(state.cash)) or "-" end },
+        { icon = "⏩", label = "Speed", get = function() return "x" .. tostring(state.speed) end },
+        { icon = "📍", label = "Lokasi", get = function() return inMatch and "Match" or "Lobby" end },
+    })
+    UI.sub(S, "Makro")
+    UI.stats(S, {
+        { icon = "🎬", label = "Makro aktif", get = function() return activeName or "-" end },
+        { icon = "🚦", label = "Status", get = function() return recording and "Record" or (playing and "Play" or "Idle") end },
+    })
+    local S2 = UI.section(P, "📈", "Sesi ini", true)
+    UI.stats(S2, {
+        { icon = "🏗️", label = "Place", get = function() return STAT.place end },
+        { icon = "⬆️", label = "Upgrade", get = function() return STAT.upgrade end },
+        { icon = "💸", label = "Sell", get = function() return STAT.sell end },
+        { icon = "✨", label = "Ability", get = function() return STAT.ability end },
+        { icon = "🎁", label = "Crate dibuka", get = function() return STAT.crate end },
+    })
+    local S3 = UI.section(P, "🕘", "Aktivitas terakhir", true)
+    UI.recent(S3, 3)
 end
 
 do
-    local P = UI.page("auto", "⚡  Auto")
+    local P = UI.page("acak", "🎲", "Acak", 3)
+    UI.title(P, "Acak")
+    local S = UI.section(P, "🔀", "Posisi tower", true)
+    UI.toggle(S, "Acak posisi tower", "Turret saling tukar posisi, urutan step tetap", "randomize")
+    UI.input(S, "Geser unit farm", "stud maks (0 - 5)", "posJitter", "num", 0, 5, "1")
+    UI.input(S, "Unit farm", "tanpa tukar: nama, #step, slotN", "noSwap", "text", nil, nil, "farm,market")
+end
+
+do
+    local P = UI.page("auto", "⚡", "Auto", 4)
     UI.title(P, "Auto")
-    UI.toggle(P, "Auto Start", "Kirim Play dari lobby", "autoStart")
-    UI.buttons(P, { { text = "▶  Play Now (lobby)", cb = function() sendStart(true) end } })
-    UI.toggle(P, "Auto Replay", "Play Again saat match selesai", "autoReplay")
-    UI.cycle(P, "Speed otomatis", "vote speed saat match", { 0, 2, 3 },
+    local S = UI.section(P, "🚀", "Mulai & ulang", true)
+    UI.toggle(S, "Auto Start", "Kirim Play dari lobby", "autoStart")
+    UI.buttons(S, { { text = "▶  Play Now (lobby)", cb = function() sendStart(true) end } })
+    UI.toggle(S, "Auto Replay", "Play Again saat match selesai", "autoReplay")
+
+    local S2 = UI.section(P, "⏩", "Speed & vote", true)
+    UI.cycle(S2, "Speed otomatis", "vote speed saat match", { 0, 2, 3 },
         function() return settings.autoSpeed or 0 end,
         function(v)
             settings.autoSpeed = v
@@ -2300,43 +2655,78 @@ do
             if v > 0 then applySpeed() end
         end,
         function(v) return v == 0 and "Off" or ("x" .. tostring(v)) end)
-    UI.toggle(P, "Auto Vote Difficulty", nil, "autoVote", function(v) if v then scheduleVote() end end)
-    UI.cycle(P, "Difficulty", nil, DIFFS,
+    UI.toggle(S2, "Auto Vote Difficulty", nil, "autoVote", function(v) if v then scheduleVote() end end)
+    UI.cycle(S2, "Difficulty", nil, DIFFS,
         function() return settings.difficulty end,
         function(v) settings.difficulty = v saveSettings() end)
-    UI.toggle(P, "Auto Skip Wave", "Vote skip tiap wave", "autoSkip")
-    UI.input(P, "Stop skip di wave", "contoh: 3,5,7", "skipStop", "text", nil, nil, "3,5,7")
-    UI.toggle(P, "Auto Ability", "Nyalakan ability setelah cooldown", "autoAbility")
-    UI.toggle(P, "Auto Summon x" .. CONFIG.SummonAmount, "Berjalan di lobby", "autoSummon")
-    UI.toggle(P, "Sell All @Wave", "Jual semua tower saat wave tercapai", "sellAll")
-    UI.input(P, "Wave sell all", "minimal 2", "sellWave", "int", 2, 999, "101")
+    UI.toggle(S2, "Auto Skip Wave", "Vote skip tiap wave", "autoSkip")
+    UI.input(S2, "Stop skip di wave", "contoh: 3,5,7", "skipStop", "text", nil, nil, "3,5,7")
+
+    local S3 = UI.section(P, "🛡️", "Tower", true)
+    UI.toggle(S3, "Auto Ability", "Nyalakan ability setelah cooldown", "autoAbility")
+    UI.toggle(S3, "Sell All @Wave", "Jual semua tower saat wave tercapai", "sellAll")
+    UI.input(S3, "Wave sell all", "minimal 2", "sellWave", "int", 2, 999, "101")
+
+    local S4 = UI.section(P, "🎁", "Gacha & summon", true)
+    UI.toggle(S4, "Auto Gacha Crate", "Buka crate terus-menerus", "autoCrate")
+    UI.input(S4, "Nama crate", "contoh: WoodenCrate", "crateName", "text", nil, nil, "WoodenCrate")
+    UI.input(S4, "Jumlah per buka", "1 - 100", "crateAmount", "int", 1, 100, "3")
+    UI.input(S4, "Jeda buka", "detik (0.3 - 60)", "crateDelay", "num", 0.3, 60, "1.5")
+    UI.toggle(S4, "Auto Summon x" .. CONFIG.SummonAmount, "Berjalan di lobby", "autoSummon")
 end
 
 do
-    local P = UI.page("config", "⚙️  Config")
+    local P = UI.page("config", "⚙️", "Config", 5)
     UI.title(P, "Config")
-    UI.toggle(P, "Anti AFK", "Cegah kick karena idle", "antiAfk", function(v) setAntiAfk(v) end)
-    UI.cycle(P, "Hitung speed", "sumber kecepatan timer makro", { "auto", 1, 2, 3 },
+    local S = UI.section(P, "🧰", "Umum", true)
+    UI.toggle(S, "Anti AFK", "Cegah kick karena idle", "antiAfk", function(v) setAntiAfk(v) end)
+    UI.cycle(S, "Hitung speed", "sumber kecepatan timer makro", { "auto", 1, 2, 3 },
         function() return speedMode end,
         function(v) speedMode = v end,
         function(v) return v == "auto" and "Auto" or ("x" .. tostring(v)) end)
-    UI.buttons(P, { { text = "📋  Copy Log", cb = function()
-        local txt = ""
-        if prevLog and #prevLog > 0 then txt = "== SESI SEBELUMNYA ==\n" .. prevLog .. "\n" end
-        txt = txt .. "== SESI INI ==\n" .. table.concat(logBuf, "\n")
-        local ok = false
-        if setclipboard then ok = pcall(setclipboard, txt)
-        elseif toclipboard then ok = pcall(toclipboard, txt) end
-        say(ok and "Log disalin" or "Clipboard tidak support", ok and COL.ok or COL.bad)
-    end } })
-    UI.buttons(P, { { text = "🧹  Bersihkan log layar", cb = function()
-        for _, c in ipairs(console:GetChildren()) do
-            if c:IsA("TextLabel") then c:Destroy() end
-        end
-    end } })
 end
 
-UI.select("macro")
+do
+    local P = UI.page("log", "📜", "Log", 6)
+    UI.title(P, "Log")
+    local S = UI.section(P, "📝", "Aktivitas", true)
+    S.n = S.n + 1
+    console = mk("ScrollingFrame", {
+        LayoutOrder = S.n, Size = UDim2.new(1, 0, 0, 150), BackgroundColor3 = Theme.Input,
+        ScrollBarThickness = 2, ScrollBarImageColor3 = Theme.Accent,
+        CanvasSize = UDim2.new(), AutomaticCanvasSize = Enum.AutomaticSize.Y,
+    }, S.frame)
+    corner(console, 8)
+    stroke(console)
+    mk("UIPadding", { PaddingLeft = UDim.new(0, 8), PaddingTop = UDim.new(0, 4) }, console)
+    mk("UIListLayout", { SortOrder = Enum.SortOrder.LayoutOrder, Padding = UDim.new(0, 1) }, console)
+    UI.buttons(S, {
+        { text = "📋 Copy Log", cb = function()
+            local txt = ""
+            if prevLog and #prevLog > 0 then txt = "== SESI SEBELUMNYA ==\n" .. prevLog .. "\n" end
+            txt = txt .. "== SESI INI ==\n" .. table.concat(logBuf, "\n")
+            local ok = false
+            if setclipboard then ok = pcall(setclipboard, txt)
+            elseif toclipboard then ok = pcall(toclipboard, txt) end
+            say(ok and "Log disalin" or "Clipboard tidak support", ok and COL.ok or COL.bad)
+        end },
+        { text = "🧹 Bersihkan", cb = function()
+            for _, c in ipairs(console:GetChildren()) do
+                if c:IsA("TextLabel") then c:Destroy() end
+            end
+        end },
+    })
+end
+
+-- perbarui kotak statistik / status tiap 0,5 detik
+task.spawn(function()
+    while alive do
+        for _, f in ipairs(UI.live) do pcall(f) end
+        task.wait(0.5)
+    end
+end)
+
+UI.select("info")
 
 ----------------------------------------------------------------
 -- AUTO START LOOP (Teleport:FireServer("Play") dari lobby)
@@ -2632,6 +3022,50 @@ task.spawn(function()
                     end
                 end
             end
+        end
+    end
+end)
+
+----------------------------------------------------------------
+-- AUTO GACHA CRATE: Crate:InvokeServer("Open", namaCrate, jumlah)
+----------------------------------------------------------------
+task.spawn(function()
+    local lastRes, fails, warned = nil, 0, false
+    while alive do
+        if settings.autoCrate then
+            local rem = R.Crate
+            if rem then
+                warned = false
+                local name = tostring(settings.crateName or "WoodenCrate")
+                local amount = math.max(1, math.floor(tonumber(settings.crateAmount) or 1))
+                local ok, res = pcall(function() return rem:InvokeServer("Open", name, amount) end)
+                dbg("crate", ok and res or "error")
+                local j = AB.judge(ok, res)
+                local shown = ok and (type(res) == "table" and "tabel" or tostring(res)) or "error"
+                if shown ~= lastRes then
+                    lastRes = shown
+                    say(string.format("Crate %s x%d: %s", name, amount, j == "fail" and shown or "OK"),
+                        j == "fail" and COL.warn or COL.ok)
+                end
+                local delay = math.clamp(tonumber(settings.crateDelay) or 1.5, 0.3, 60)
+                if j == "fail" then
+                    fails = fails + 1
+                    task.wait(math.min(20, delay + fails * 2))   -- kemungkinan currency habis: jangan spam
+                else
+                    fails = 0
+                    STAT.crate = STAT.crate + amount
+                    task.wait(delay)
+                end
+            else
+                if not warned then
+                    warned = true
+                    say("Remote Crate tidak ketemu", COL.bad)
+                end
+                task.wait(3)
+            end
+        else
+            lastRes, fails = nil, 0
+            task.wait(0.5)
         end
     end
 end)
